@@ -102,7 +102,7 @@ One-time setup, after `terraform apply` has created the role:
   workflows from the default branch).
 - In the repo's **Settings -> Secrets and variables -> Actions -> Variables**,
   add `AWS_ROLE_ARN` = `terraform output -raw github_actions_role_arn`.
-- Optionally add `DEPLOY_BRANCH` (defaults to `web-ui`) - the branch `update` deploys.
+- Optionally add `DEPLOY_BRANCH` (defaults to `main`) - the branch `update` deploys.
 
 ## Idle auto-stop
 
@@ -139,7 +139,7 @@ SSM Run Command, no interactive session:
 cardgame-update
 ```
 
-It has the branch name (`web-ui` right now) hardcoded in the function body
+It has the branch name (`main` right now) hardcoded in the function body
 - if you ever change `git_ref` in `terraform.tfvars`, update the matching
 `git reset --hard origin/<branch>` line in `~/.zshrc` too, they don't stay
 in sync automatically.

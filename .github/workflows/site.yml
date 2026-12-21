@@ -21,7 +21,7 @@ concurrency: site
 env:
   AWS_REGION: eu-west-2
   SITE_URL: https://crosskings.net
-  DEPLOY_BRANCH: ${{ vars.DEPLOY_BRANCH || 'web-ui' }}
+  DEPLOY_BRANCH: ${{ vars.DEPLOY_BRANCH || 'main' }}
 
 jobs:
   site:
