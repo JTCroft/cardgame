@@ -88,6 +88,29 @@ Worth aliasing both. Game state is in-memory only (see `app.py`'s module
 docstring) — stopping mid-game just ends it, there's nothing to lose by
 design.
 
+## From anywhere: the Site workflow
+
+[`.github/workflows/site.yml`](../.github/workflows/site.yml) starts, stops,
+updates or reports on the instance. Run it from GitHub (web or mobile app):
+**Actions -> Site -> Run workflow**, pick an action. It signs in to AWS via
+GitHub OIDC as the `cardgame-github-actions` role (same permissions as the
+operator user), so no AWS keys are stored in GitHub. Only runs from `main`
+of this repo can assume the role.
+
+One-time setup, after `terraform apply` has created the role:
+- The workflow file must be on `main` (GitHub only lists manually-triggered
+  workflows from the default branch).
+- In the repo's **Settings -> Secrets and variables -> Actions -> Variables**,
+  add `AWS_ROLE_ARN` = `terraform output -raw github_actions_role_arn`.
+- Optionally add `DEPLOY_BRANCH` (defaults to `web-ui`) - the branch `update` deploys.
+
+## Idle auto-stop
+
+The instance stops itself once nobody has been connected (game or review
+page) for `idle_stop_minutes` (default 30; 0 disables). A systemd timer
+checks `/status` every 5 minutes; an unreachable app also counts as idle.
+Logs: `journalctl -t cardgame-idle-stop`.
+
 ## Shell access (no SSH keys / port 22 needed)
 
 ```bash
@@ -193,14 +216,13 @@ With occasional use (a few hours a month):
 | Item | Cost |
 |---|---|
 | EC2 t4g.micro, only while running | ~$0.008/hr → pennies/month |
-| EBS gp3 30GB root volume (billed even while stopped - the AL2023 arm64 AMI's snapshot requires at least this) | ~$2.40/month |
+| EBS gp3 8GB root volume (billed even while stopped - the standard AL2023 arm64 snapshot size) | ~$0.75/month |
 | Public IPv4 (only while running) | ~$0.005/hr → pennies/month |
 | Route 53 hosted zone | $0.50/month |
-| **Total** | **~$3/month** |
+| **Total** | **~$1.30/month** |
 
 Leaving it running by accident costs at most ~$6-7/month (24/7 t4g.micro)
-— not runaway. There's no idle-shutdown timer in this setup (you chose
-manual start/stop); see below if you want one added later.
+— not runaway, and the idle auto-stop above normally prevents it.
 
 ## Tearing down
 

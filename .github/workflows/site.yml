@@ -1,0 +1,112 @@
+# Start, stop or update the deployed site from anywhere (GitHub web or mobile app:
+# Actions -> Site -> Run workflow). Needs the AWS_ROLE_ARN repo variable - the
+# github_actions_role_arn terraform output. See deploy/DEPLOYMENT.md.
+name: Site
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to do
+        type: choice
+        options: [start, stop, update, status]
+        default: start
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency: site
+
+env:
+  AWS_REGION: eu-west-2
+  SITE_URL: https://crosskings.net
+  DEPLOY_BRANCH: ${{ vars.DEPLOY_BRANCH || 'web-ui' }}
+
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          # Run logs are public on a public repo
+          mask-aws-account-id: true
+
+      - name: Find instance
+        run: |
+          read -r id state < <(aws ec2 describe-instances \
+            --filters Name=tag:Project,Values=cardgame \
+                      Name=instance-state-name,Values=pending,running,stopping,stopped \
+            --query 'Reservations[0].Instances[0].[InstanceId,State.Name]' --output text)
+          if [ -z "$id" ] || [ "$id" = "None" ]; then
+            echo "::error::No cardgame instance found"; exit 1
+          fi
+          echo "Instance $id is $state"
+          echo "INSTANCE_ID=$id" >> "$GITHUB_ENV"
+          echo "STATE=$state" >> "$GITHUB_ENV"
+
+      - name: Start
+        if: inputs.action == 'start'
+        run: |
+          [ "$STATE" = "stopping" ] && aws ec2 wait instance-stopped --instance-ids "$INSTANCE_ID"
+          aws ec2 start-instances --instance-ids "$INSTANCE_ID" > /dev/null
+          aws ec2 wait instance-running --instance-ids "$INSTANCE_ID"
+          for _ in $(seq 1 30); do
+            if curl -fs -m 5 "$SITE_URL/status"; then
+              echo "Live at $SITE_URL" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Instance is running but $SITE_URL didn't respond within 5 minutes"
+          exit 1
+
+      - name: Stop
+        if: inputs.action == 'stop'
+        run: |
+          aws ec2 stop-instances --instance-ids "$INSTANCE_ID" > /dev/null
+          echo "Stopping $INSTANCE_ID" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Update
+        if: inputs.action == 'update'
+        run: |
+          if [ "$STATE" != "running" ]; then
+            echo "::error::Instance is $STATE - start it first"; exit 1
+          fi
+          # Fresh native build + check it loaded, then restart (see DEPLOYMENT.md).
+          # Touching the idle stamp stops the idle timer firing mid-build.
+          params=$(jq -nc --arg b "$DEPLOY_BRANCH" '{commands: [
+            "set -e",
+            "date +%s > /run/cardgame-last-active",
+            "cd /opt/cardgame",
+            "git fetch origin",
+            "git reset --hard origin/\($b)",
+            "/usr/local/bin/uv sync --extra web --extra native --refresh-package cardgame-native --reinstall-package cardgame-native",
+            "/usr/local/bin/uv run python -c \"from cardgame.solver_native import NATIVE_AVAILABLE; assert NATIVE_AVAILABLE\"",
+            "systemctl restart cardgame-web",
+            "echo Updated to $(git rev-parse --short HEAD), native OK"
+          ]}')
+          cmd=$(aws ssm send-command --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript --parameters "$params" \
+            --query Command.CommandId --output text)
+          # Polled rather than `aws ssm wait`, which gives up after ~100s - less than a native build.
+          status=Pending
+          for _ in $(seq 1 90); do
+            sleep 10
+            status=$(aws ssm get-command-invocation --command-id "$cmd" \
+              --instance-id "$INSTANCE_ID" --query Status --output text 2> /dev/null || echo Pending)
+            case "$status" in Pending|InProgress|Delayed) ;; *) break ;; esac
+          done
+          aws ssm get-command-invocation --command-id "$cmd" --instance-id "$INSTANCE_ID" \
+            --query '[StandardOutputContent,StandardErrorContent]' --output text
+          [ "$status" = "Success" ] || { echo "::error::Update $status"; exit 1; }
+
+      - name: Status
+        if: inputs.action == 'status'
+        run: |
+          echo "Instance $INSTANCE_ID is $STATE" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$STATE" = "running" ] && curl -fs -m 5 "$SITE_URL/status" | tee -a "$GITHUB_STEP_SUMMARY"
+          true

@@ -103,6 +103,7 @@ data "aws_iam_policy_document" "provisioning" {
       "iam:TagRole",
       "iam:TagPolicy",
       "iam:TagInstanceProfile",
+      "iam:UpdateAssumeRolePolicy",
     ]
     resources = [
       "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${var.project_tag}-*",
@@ -144,6 +145,22 @@ data "aws_iam_policy_document" "provisioning" {
       variable = "iam:PassedToService"
       values   = ["ec2.amazonaws.com"]
     }
+  }
+
+  # Only GitHub's OIDC provider - see github.tf.
+  statement {
+    sid    = "GitHubOidcProvider"
+    effect = "Allow"
+    actions = [
+      "iam:CreateOpenIDConnectProvider",
+      "iam:DeleteOpenIDConnectProvider",
+      "iam:GetOpenIDConnectProvider",
+      "iam:TagOpenIDConnectProvider",
+      "iam:UpdateOpenIDConnectProviderThumbprint",
+      "iam:AddClientIDToOpenIDConnectProvider",
+      "iam:RemoveClientIDFromOpenIDConnectProvider",
+    ]
+    resources = ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:oidc-provider/token.actions.githubusercontent.com"]
   }
 
   statement {

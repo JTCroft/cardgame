@@ -13,6 +13,9 @@ wheels/
 # Transient/exploratory data dumps (oracle_labels.jsonl and bootstrap_labels.jsonl
 # are the durable corpora and stay tracked)
 data/temp_*
+# The review page's development fixtures - regenerate locally with
+# `cardgame-demo generate` (see cardgame/web/fixture.py)
+data/*_game.pkl
 
 # One-off analysis scripts, not part of the package
 experiments/
@@ -21,6 +24,14 @@ experiments/
 deploy/terraform/.terraform/
 deploy/terraform/*.tfstate
 deploy/terraform/*.tfstate.*
-deploy/terraform/terraform.tfvars
+deploy/terraform/*.tfvars
+!deploy/terraform/terraform.tfvars.example
+deploy/terraform/*.tfplan
+deploy/terraform/.terraform.tfstate.lock.info
 deploy/terraform/crash.log
+
+# Local secrets and tool settings
+.env
+.env.*
+.claude/settings.local.json
 native/target/

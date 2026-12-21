@@ -3,8 +3,10 @@ data "aws_ami" "al2023_arm" {
   owners      = ["amazon"]
 
   filter {
-    name   = "name"
-    values = ["al2023-ami-*-arm64"]
+    name = "name"
+    # Standard AL2023 only - a bare "al2023-ami-*" also matches the ecs and
+    # minimal variants (minimal lacks the AWS CLI and SSM agent).
+    values = ["al2023-ami-2023.*-kernel-*-arm64"]
   }
   filter {
     name   = "architecture"
@@ -28,10 +30,11 @@ resource "aws_instance" "web" {
   # comment at the top of the template for how DNS still gets updated on
   # every later start.
   user_data = templatefile("${path.module}/user_data.sh.tftpl", {
-    hosted_zone_id  = var.hosted_zone_id
-    dns_name        = var.subdomain
-    github_repo_url = var.github_repo_url
-    git_ref         = var.git_ref
+    hosted_zone_id    = var.hosted_zone_id
+    dns_name          = var.subdomain
+    github_repo_url   = var.github_repo_url
+    git_ref           = var.git_ref
+    idle_stop_minutes = var.idle_stop_minutes
   })
   user_data_replace_on_change = true
 

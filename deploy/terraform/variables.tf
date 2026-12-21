@@ -27,9 +27,9 @@ variable "instance_type" {
 }
 
 variable "root_volume_gb" {
-  description = "Root EBS volume size in GB. This is the one cost that's charged whether the instance is running or stopped. The AL2023 arm64 AMI's snapshot currently requires at least 30."
+  description = "Root EBS volume size in GB. This is the one cost that's charged whether the instance is running or stopped. Must be at least the AMI snapshot size (8 for standard AL2023 arm64)."
   type        = number
-  default     = 30
+  default     = 8
 }
 
 variable "github_repo_url" {
@@ -54,4 +54,22 @@ variable "iam_user_name" {
   description = "Name of the IAM user created for day-to-day start/stop and initial provisioning."
   type        = string
   default     = "cardgame-operator"
+}
+
+variable "github_actions_repo" {
+  description = "owner/repo whose workflows may start/stop/update the instance via OIDC. Empty disables."
+  type        = string
+  default     = "JTCroft/cardgame"
+}
+
+variable "github_actions_branch" {
+  description = "Branch the site workflow must run from to assume the AWS role (workflow_dispatch workflows are listed from the default branch)."
+  type        = string
+  default     = "main"
+}
+
+variable "idle_stop_minutes" {
+  description = "Stop the instance after this many minutes with no connected players. 0 disables."
+  type        = number
+  default     = 30
 }

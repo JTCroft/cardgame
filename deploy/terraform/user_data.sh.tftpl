@@ -18,6 +18,11 @@ if [ ! -f /swapfile ]; then
   echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
 
+# journald defaults to 10% of the disk - cap it so logs can't crowd an 8GB root
+mkdir -p /etc/systemd/journald.conf.d
+printf '[Journal]\nSystemMaxUse=200M\n' > /etc/systemd/journald.conf.d/size.conf
+systemctl restart systemd-journald
+
 CADDY_URL=$(curl -fsSL https://api.github.com/repos/caddyserver/caddy/releases/latest \
   | jq -r '.assets[] | select(.name | test("linux_arm64\\.tar\\.gz$")) | .browser_download_url')
 curl -fsSL "$CADDY_URL" -o /tmp/caddy.tar.gz
@@ -61,6 +66,20 @@ ${dns_name} {
 }
 CADDYFILE
 
+# The instance is usually stopped through Caddy's renewal window, so certs are
+# often long expired at boot. Caddy then deletes the expired files but keeps
+# serving the cached cert and fails to renew it; removing them first makes it
+# obtain a fresh one.
+cat > /usr/local/bin/caddy-prune-expired.sh <<'SCRIPT'
+#!/bin/bash
+for crt in /var/lib/caddy/certificates/*/*/*.crt; do
+  [ -f "$crt" ] || continue
+  openssl x509 -checkend 0 -noout -in "$crt" >/dev/null || rm -rf "$(dirname "$crt")"
+done
+exit 0
+SCRIPT
+chmod +x /usr/local/bin/caddy-prune-expired.sh
+
 cat > /etc/systemd/system/caddy.service <<'UNIT'
 [Unit]
 Description=Caddy web server (TLS termination + reverse proxy)
@@ -68,6 +87,9 @@ After=network.target
 
 [Service]
 Type=simple
+# No $HOME for system units - without these Caddy stores certs in ./caddy
+Environment=XDG_DATA_HOME=/var/lib XDG_CONFIG_HOME=/etc
+ExecStartPre=/usr/local/bin/caddy-prune-expired.sh
 ExecStart=/usr/local/bin/caddy run --config /etc/caddy/Caddyfile
 ExecReload=/usr/local/bin/caddy reload --config /etc/caddy/Caddyfile
 Restart=on-failure
@@ -119,7 +141,53 @@ ExecStart=/usr/local/bin/update-dns.sh
 WantedBy=multi-user.target
 UNIT
 
+# Idle auto-stop: powers off (= EC2 stop) once nobody has been connected for
+# idle_stop_minutes. /run is cleared on boot, so the clock restarts each start.
+cat > /usr/local/bin/cardgame-idle-stop.sh <<'SCRIPT'
+#!/bin/bash
+IDLE_SECONDS=$((__IDLE_MINUTES__ * 60))
+STAMP=/run/cardgame-last-active
+now=$(date +%s)
+clients=$(curl -fs -m 5 http://127.0.0.1:5000/status \
+  | jq -r '(.connected_clients // 0) + (.review_clients // 0)') || clients=""
+# An unreachable app counts as idle, so a broken deploy doesn't run up costs.
+if [ ! -f $STAMP ] || { [ -n "$clients" ] && [ "$clients" != "0" ]; }; then
+  echo "$now" > $STAMP
+  exit 0
+fi
+if [ $((now - $(cat $STAMP))) -ge $IDLE_SECONDS ]; then
+  logger -t cardgame-idle-stop "no players for __IDLE_MINUTES__ minutes - stopping"
+  systemctl poweroff
+fi
+SCRIPT
+sed -i "s/__IDLE_MINUTES__/${idle_stop_minutes}/g" /usr/local/bin/cardgame-idle-stop.sh
+chmod +x /usr/local/bin/cardgame-idle-stop.sh
+
+cat > /etc/systemd/system/cardgame-idle-stop.service <<'UNIT'
+[Unit]
+Description=Stop the instance when no players are connected
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/cardgame-idle-stop.sh
+UNIT
+
+cat > /etc/systemd/system/cardgame-idle-stop.timer <<'UNIT'
+[Unit]
+Description=Check for idle every 5 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+UNIT
+
 systemctl daemon-reload
 systemctl enable --now cardgame-dns-update.service
 systemctl enable --now cardgame-web.service
 systemctl enable --now caddy.service
+if [ "${idle_stop_minutes}" -gt 0 ]; then
+  systemctl enable --now cardgame-idle-stop.timer
+fi
