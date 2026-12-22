@@ -25,6 +25,7 @@ __all__ = (
     "sid_index_lock",
     "finished_rooms",
     "finished_rooms_lock",
+    "review_sids",
     "normalize_code",
     "normalize_player_id",
     "MAX_NAME_LENGTH",
@@ -80,12 +81,17 @@ class RoomState:
     sid_players: dict = field(default_factory=dict)
     # player_id awaiting the other seat's rematch response, else None.
     rematch_requested_by: str | None = None
-    # Per-viewer history position (player_id -> move index); absent = latest.
-    history_index: dict = field(default_factory=dict)
     # player_ids already shown the game-over modal.
     game_over_seen: set = field(default_factory=set)
-    # Post-game move analyses, {move_index: analyse_moves(...)}. Shared with the
-    # frozen finished_rooms entry (same dict). Reset to None on a fresh deal.
+    # Exact position values, {move_index: valuation record} - what the game
+    # report reads. Cheap enough to reach far further back than `analysis`, and
+    # filled from the first move on. Shared with the frozen entry (same dict).
+    values: dict = field(default_factory=dict)
+    # At most one valuation worker runs per room while this is set.
+    values_running: bool = False
+    # Post-game move analyses, {move_index: analyse_moves(...)} - what the
+    # review's move-comparison table reads. Shared with the frozen
+    # finished_rooms entry (same dict). Reset to None on a fresh deal.
     analysis: dict | None = None
     # Move indices currently being analysed.
     analysis_inflight: set = field(default_factory=set)
@@ -228,21 +234,6 @@ class RoomState:
             self._reset_marker_if_orphaned(previous_seat2)
             return True, None
 
-    def displayed_game(self, player_id):
-        """The Game to render for this viewer: the live game while in
-        progress, else the history position they're viewing (default final).
-        Returns (game_to_show, history_index, history_total).
-        """
-        total = len(self.game.moves)
-        if not self.game_over:
-            return self.game, total, total
-        index = self.history_index.get(player_id, total)
-        index = max(0, min(total, index))
-        if index == total:
-            return self.game, index, total
-        return self.game.undo(total - index), index, total
-
-
 # Shared registries, read across the room subsystem's modules.
 rooms: dict[str, RoomState] = {}
 rooms_lock = threading.Lock()
@@ -253,24 +244,32 @@ sid_index: dict[str, tuple[str, str]] = {}
 sid_index_lock = threading.Lock()
 
 # Frozen snapshots of finished rooms, oldest first. See
-# rendering._room_review_context.
+# rendering._room_review_context. Each entry's "sids" maps the sockets on its
+# /review/<id> page to their viewer ids, so analysis landing after the game
+# can be pushed to them (rendering.broadcast_review_state).
 finished_rooms: list[dict] = []
 finished_rooms_lock = threading.Lock()
+
+# Sockets currently on a review page: sid -> entry id, for disconnect cleanup
+# (review viewers join no room, so sid_index doesn't cover them).
+review_sids: dict[str, str] = {}
 
 
 def status_counts():
     """Lightweight, lock-safe health counts for the /status endpoint:
-    live rooms, recorded finished games, and connected sockets."""
+    live rooms, recorded finished games, and connected game/review sockets."""
     with rooms_lock:
         active_rooms = len(rooms)
     with finished_rooms_lock:
         finished = len(finished_rooms)
     with sid_index_lock:
         connected_clients = len(sid_index)
+        review_clients = len(review_sids)
     return {
         "active_rooms": active_rooms,
         "finished_rooms": finished,
         "connected_clients": connected_clients,
+        "review_clients": review_clients,
     }
 
 
@@ -305,8 +304,8 @@ def deal_fresh_locked(room):
     room.game = Game.deal(marker=None)
     room.game_id = secrets.token_hex(8)
     room.rematch_requested_by = None
-    room.history_index.clear()
     room.game_over_seen.clear()
+    room.values = {}
     room.analysis = None
     room.analysis_inflight = set()
     room.analysis_calc_started = {}

@@ -1,0 +1,255 @@
+{% import "_board.html.jinja2" as board with context %}
+{% from "_board.html.jinja2" import card_ref with context %}
+
+{# The review of a finished game (/review/<game id>): the board on the left,
+   and the game report plus the analysis of whichever position is showing in
+   a sidebar on the right. On a phone the sidebar is a strip of move numbers
+   that opens over the board (see toggleReviewPanel). Read-only - the room this
+   game was played in may have dealt a rematch since. #}
+<div class="review-layout">
+    <div class="review-main">
+        {{ board.game_block() }}
+    </div>
+    <aside class="review-sidebar" id="review-sidebar">
+        <div class="review-sidebar-head">
+            <span class="review-sidebar-title">Game review</span>
+            <span class="review-sidebar-score">
+                {{ p1_name or "Player 1" }} {{ p1_score }} &ndash; {{ p2_score }} {{ p2_name or "Player 2" }}
+            </span>
+            <button type="button" class="review-toggle" id="review-toggle" onclick="toggleReviewPanel()"></button>
+        </div>
+
+        {# Scrolls on its own above the pinned comparison panel on desktop. #}
+        <div class="review-scroll" id="review-scroll">
+        {% if game_report.solved %}
+        {# Whole-game verdict, assembled in web/report_view.py from the same per-move
+           analyses the comparison table below shows one position of. Every chart bar
+           and move in the list jumps the board to that position (historyGoto). #}
+        <section class="game-report">
+            {# The sidebar head already names the panel; this just says how
+               much of the game the exact analysis actually covers. #}
+            <p class="report-coverage">
+                {%- if game_report.partial -%}
+                    Last {{ game_report.analysed }} of {{ game_report.total }} moves solved exactly, from move {{ game_report.first_move_number }}
+                {%- else -%}
+                    All {{ game_report.total }} moves solved exactly
+                {%- endif -%}
+            </p>
+
+            <div class="report-players">
+                {% for player in game_report.players %}
+                <div class="report-player report-player-{{ player.seat }}{% if winner == player.seat %} report-player-winner{% endif %}">
+                    <div class="report-player-head">
+                        <span class="report-player-name">{{ player.name }}</span>
+                        {% if winner == player.seat %}<span class="winner-tag">Winner</span>{% endif %}
+                    </div>
+                    {% if player.empty %}
+                    <p class="analysis-note">None of this player's moves have been solved yet.</p>
+                    {% else %}
+                    <div class="report-accuracy">
+                        <span class="report-accuracy-value">{{ "%.0f"|format(player.accuracy) }}<span class="report-accuracy-pct">%</span></span>
+                        <span class="report-accuracy-label">accuracy<br>over {{ player.analysed }} moves</span>
+                    </div>
+                    <dl class="report-stats">
+                        <div><dt>Best move played</dt><dd>{{ player.best_count }}/{{ player.analysed }}</dd></div>
+                        <div><dt>Mistakes</dt><dd class="{% if player.mistakes %}stat-warn{% endif %}">{{ player.mistakes }}</dd></div>
+                        <div><dt>Blunders</dt><dd class="{% if player.blunders %}stat-bad{% endif %}">{{ player.blunders }}</dd></div>
+                        <div><dt title="Positions where exactly one move held the result, and whether it was found">Critical moves</dt><dd>{{ player.critical_found }}/{{ player.critical_total }}</dd></div>
+                        <div><dt title="Net points the face-down reveals swung this player's way, against their average">Luck</dt><dd class="{% if player.luck > 0.005 %}stat-good{% elif player.luck < -0.005 %}stat-bad{% endif %}">{{ "%+.2f"|format(player.luck) }}</dd></div>
+                    </dl>
+                    {% endif %}
+                </div>
+                {% endfor %}
+            </div>
+
+            {# Swing chart: bar height is what each position was worth, in points of
+               final score difference under best play, on a fixed P1 - P2 axis. #}
+            <div class="report-chart">
+                <div class="report-chart-side">{{ game_report.p1_name }} ahead &uarr;</div>
+                <svg viewBox="0 0 {{ game_report.chart.width }} {{ game_report.chart.height }}" class="report-chart-svg" role="img"
+                     aria-label="Expected score difference through the game">
+                    <line class="report-axis" x1="{{ game_report.chart.left }}" y1="{{ game_report.chart.zero_y }}" x2="{{ game_report.chart.right }}" y2="{{ game_report.chart.zero_y }}"></line>
+                    <text class="report-axis-label" x="{{ game_report.chart.left - 6 }}" y="{{ game_report.chart.plot_top + 10 }}" text-anchor="end">+{{ "%.0f"|format(game_report.chart.span) }}</text>
+                    <text class="report-axis-label" x="{{ game_report.chart.left - 6 }}" y="{{ game_report.chart.zero_y + 4 }}" text-anchor="end">0</text>
+                    <text class="report-axis-label" x="{{ game_report.chart.left - 6 }}" y="{{ game_report.chart.plot_bottom }}" text-anchor="end">&minus;{{ "%.0f"|format(game_report.chart.span) }}</text>
+                    {% for point in game_report.chart.points %}
+                    <rect class="report-bar report-bar-p{{ point.leader or 1 }}"
+                          x="{{ "%.2f"|format(point.x) }}" y="{{ "%.2f"|format(point.y) }}"
+                          width="{{ "%.2f"|format(point.width) }}" height="{{ "%.2f"|format(point.height) }}"></rect>
+                    {% endfor %}
+                    {% for point in game_report.chart.points %}{% if point.label %}
+                    <text class="report-axis-label" x="{{ "%.2f"|format(point.slot_mid) }}" y="{{ game_report.chart.label_y }}" text-anchor="middle">{{ point.label }}</text>
+                    {% endif %}{% endfor %}
+                    {% for point in game_report.chart.points %}
+                    <rect class="report-bar-hit{% if point.current %} report-bar-hit-current{% endif %}" x="{{ "%.2f"|format(point.slot_x) }}" y="{{ game_report.chart.plot_top }}"
+                          width="{{ "%.2f"|format(point.slot_width) }}" height="{{ game_report.chart.plot_bottom - game_report.chart.plot_top }}"
+                          onclick="historyGoto({{ point.index }})">
+                        <title>{% if point.final %}Final score{% else %}Before move {{ point.move_number }}{% endif %}: {{ "%+.2f"|format(point.value) }} ({{ game_report.p1_name }} &minus; {{ game_report.p2_name }})</title>
+                    </rect>
+                    {% endfor %}
+                </svg>
+                <div class="report-chart-side">{{ game_report.p2_name }} ahead &darr;</div>
+            </div>
+
+            {% if game_report.account %}
+            {# The decomposition is exact: value + luck - errors telescopes to the
+               final score (see cardgame/report.py). #}
+            <p class="report-account">
+                Before move {{ game_report.account.start_index + 1 }} the position was worth
+                <strong>{{ "%+.2f"|format(game_report.account.start_value) }}</strong> to {{ game_report.p1_name }}.
+                {{ game_report.p1_name }} gave away <strong>{{ "%.2f"|format(game_report.account.p1_loss) }}</strong> pts from there
+                and {{ game_report.p2_name }} <strong>{{ "%.2f"|format(game_report.account.p2_loss) }}</strong>, while the face-down
+                cards swung <strong>{{ "%.2f"|format(game_report.account.luck_p1|abs) }}</strong> pts
+                {{ (game_report.p1_name if game_report.account.luck_p1 >= 0 else game_report.p2_name) }}'s way &mdash;
+                adding up to the final <strong>{{ "%+d"|format(game_report.account.final_diff) }}</strong>.
+            </p>
+            {% endif %}
+
+        </section>
+        {% elif report_pending %}
+        <p class="analysis-note" role="status">Preparing the game report&hellip; it will appear here as moves are solved.</p>
+        {% else %}
+        <p class="analysis-note">No report could be prepared for this game.</p>
+        {% endif %}
+
+        {# Every move, whether or not it has been solved. The whole row is the
+           jump control. #}
+        <section class="game-report move-list">
+            <h4 class="report-subhead">Moves</h4>
+            <ul class="report-moves">
+                {% for row in game_report.moves %}
+                <li>
+                <button type="button"
+                        class="report-move{% if not row.solved %} report-move-unsolved{% elif row.badge %} report-move-notable accent-{{ row.colour }}{% endif %}{% if row.index == game_report.history_index %} report-move-current{% endif %}"
+                        title="{{ row.hint if row.solved else "Not solved" }}"
+                        onclick="historyGoto({{ row.index }})">
+                    <span class="move-number">{{ row.move_number }}</span>
+                    <span class="move-player">{{ row.player_name }}</span>
+                    <span class="move-card">{{ card_ref(row.marker, row.card, row.revealed) }}</span>
+                    <span class="move-better">{% if row.better %}best {{ card_ref(row.better.marker, row.better.card, row.better.revealed) }}{% endif %}</span>
+                    <span class="move-points">{% if row.solved %}{% if row.points is not none %}{{ "%+.2f"|format(row.points) }}{% elif row.best %}&#10003;{% endif %}{% endif %}</span>
+                    <span class="move-badge">{% if row.badge %}<span class="badge tag-{{ row.colour }}">{{ row.badge }}</span>{% endif %}</span>
+                </button>
+                </li>
+                {% endfor %}
+                <li>
+                <button type="button"
+                        class="report-move report-move-final{% if history_index == history_total %} report-move-current{% endif %}"
+                        title="The finished board"
+                        onclick="historyGoto({{ history_total }})">
+                    <span>Final</span>
+                    <span>{{ p1_score }} &ndash; {{ p2_score }}</span>
+                </button>
+                </li>
+            </ul>
+        </section>
+
+        <div class="game-over-actions">
+            <a class="button" href="{{ back_url }}">{{ back_label }}</a>
+            {% if play_from_state %}<a class="button" href="/play-from/{{ play_from_state }}">Play from here</a>{% endif %}
+        </div>
+        </div>
+
+        {% if move_analysis %}
+        <div class="move-analysis">
+            {% if move_analysis.calculable %}
+                <h3>Move {{ move_analysis.move_number }} <span class="analysis-sub">{{ move_analysis.mover_name }} to move</span></h3>
+                <p class="analysis-note">This position was too deep for the automatic post-game analysis to reach.</p>
+                <button type="button" onclick="calculateMove({{ move_analysis.history_index }})">Calculate</button>
+            {% elif move_analysis.pending %}
+                <p class="analysis-note">
+                    Move comparison for this position is still being computed{% if move_analysis.started_ago is not none %} (<span class="analysis-timer" data-started-ago="{{ move_analysis.started_ago }}">{{ "%.0f"|format(move_analysis.started_ago) }}s</span> so far){% endif %}&hellip;
+                </p>
+            {% else %}
+                <h3>Move {{ move_analysis.move_number }} <span class="analysis-sub">{{ move_analysis.mover_name }} to move &mdash; every legal move compared</span></h3>
+                {% if move_analysis.streaming %}
+                <p class="analysis-note">
+                    Solving each move&hellip; ({{ move_analysis.done_count }}/{{ move_analysis.total_count }} done)
+                </p>
+                {% elif move_analysis.generating_heatmap %}
+                <p class="analysis-note">
+                    Generating heatmap&hellip;
+                </p>
+                {% elif move_analysis.incomplete %}
+                <p class="analysis-note">
+                    Analysis stopped before finishing &mdash; {{ move_analysis.done_count }} of {{ move_analysis.total_count }} moves solved.
+                </p>
+                {% endif %}
+                {% if move_analysis.heatmap %}
+                <div class="outcome-heatmap">
+                    {% set columns = "repeat(" ~ move_analysis.heatmap.cells|length ~ ", 1fr)" %}
+                    <div class="outcome-heatmap-row" style="grid-template-columns: {{ columns }};">
+                        {% for cell in move_analysis.heatmap.cells %}
+                        <div class="outcome-heatmap-cell{% if cell.zero %} outcome-heatmap-cell-zero{% endif %}"
+                             style="background-color: {{ cell.color }}; color: {{ cell.text_color }};"
+                             title="{{ cell.label }} pts: {{ "%.0f"|format(cell.pct) }}% of outcomes">{{ "%.0f"|format(cell.pct) }}%</div>
+                        {% endfor %}
+                    </div>
+                    <div class="outcome-heatmap-ticks" style="grid-template-columns: {{ columns }};">
+                        {% for cell in move_analysis.heatmap.cells %}
+                        <span class="outcome-heatmap-tick">{% if cell.zero %}Draw{% else %}{{ cell.label }}{% endif %}</span>
+                        {% endfor %}
+                    </div>
+                    <div class="outcome-heatmap-names">
+                        <span>{{ p2_name or "Player 2" }}</span>
+                        <span>{{ p1_name or "Player 1" }}</span>
+                    </div>
+                </div>
+                {% endif %}
+                <div class="analysis-table-wrap">
+                    <table class="analysis-table">
+                        <thead>
+                            <tr>
+                                <th>Take</th>
+                                <th title="Share of face-down orderings where {{ move_analysis.p1_name }} wins under optimal play from here">{{ move_analysis.p1_name }}<br>win%</th>
+                                <th title="Share of face-down orderings where {{ move_analysis.p2_name }} wins under optimal play from here">{{ move_analysis.p2_name }}<br>win%</th>
+                                <th title="Share of face-down orderings that end in a draw under optimal play from here">Draw%</th>
+                                <th title="Swing in ({{ move_analysis.mover_name }} - {{ move_analysis.opponent_name }}) vs the best move">Swing</th>
+                                <th title="Change in {{ move_analysis.p1_name }}'s average points vs the best move">{{ move_analysis.p1_name }}</th>
+                                <th title="Change in {{ move_analysis.p2_name }}'s average points vs the best move">{{ move_analysis.p2_name }}</th>
+                                <th></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for row in move_analysis.rows %}
+                            <tr class="{% if row.played %}analysis-played{% endif %}{% if row.status %} analysis-unsolved{% endif %}">
+                                <td>{{ card_ref(row.marker, row.card, row.revealed) }}</td>
+                                {% if row.status %}
+                                <td class="num">&mdash;</td>
+                                <td class="num">&mdash;</td>
+                                <td class="num">&mdash;</td>
+                                <td class="num">&mdash;</td>
+                                <td class="num">&mdash;</td>
+                                <td class="num">&mdash;</td>
+                                <td class="badges">
+                                    {%- if row.status == "calculating" -%}
+                                        <span class="badge badge-calculating">calculating&hellip;</span>
+                                    {%- else -%}
+                                        <span class="badge badge-stopped">stopped</span>
+                                    {%- endif -%}
+                                    {%- if row.played %}<span class="badge badge-played">played</span>{% endif -%}
+                                </td>
+                                {% else %}
+                                <td class="num">{{ "%.0f"|format(row.p1_win_pct) }}%</td>
+                                <td class="num">{{ "%.0f"|format(row.p2_win_pct) }}%</td>
+                                <td class="num">{{ "%.0f"|format(row.draw_pct) }}%</td>
+                                <td class="num">{{ "%+.2f"|format(row.combined) }}</td>
+                                <td class="num">{{ "%+.2f"|format(row.p1_change) }}</td>
+                                <td class="num">{{ "%+.2f"|format(row.p2_change) }}</td>
+                                <td class="badges">
+                                    {%- if row.best %}<span class="badge badge-best">best</span>{% endif -%}
+                                    {%- if row.played %}<span class="badge badge-played">played</span>{% endif -%}
+                                </td>
+                                {% endif %}
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% endif %}
+        </div>
+        {% endif %}
+    </aside>
+</div>
+
+{{ board.hand_tabs() }}

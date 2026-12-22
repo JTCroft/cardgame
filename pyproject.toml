@@ -27,6 +27,8 @@ cardgame-native = { path = "native" }
 [project.scripts]
 cardgame = "cardgame:main"
 cardgame-web = "cardgame.web.app:main"
+# Generates the review page's development fixture (see cardgame/web/fixture.py).
+cardgame-demo = "cardgame.web.fixture:main"
 
 [build-system]
 requires = ["hatchling"]

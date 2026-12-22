@@ -1,0 +1,19 @@
+{% extends "base.html.jinja2" %}
+{% block title %}Game review{% if code %} - room {{ code }}{% endif %} - Cross Kings{% endblock %}
+{% block nav_extra %}
+{% if code %}<span class="room-code">{{ code }}</span>{% endif %}
+{% endblock %}
+{% block content %}
+<div id="game-state">
+    <p>Loading...</p>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    // A review is read-only and detached from the room the game was played in
+    // (which may have dealt a rematch since), so there's no ROOM_KEY here -
+    // every event this page sends carries the frozen entry's id instead.
+    REVIEW_ENTRY_ID = {{ review_entry_id | tojson }};
+</script>
+{% endblock %}

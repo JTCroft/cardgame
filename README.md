@@ -332,13 +332,11 @@ By default this serves on `http://127.0.0.1:5000`.
 - When a game ends, a modal pops up once for everyone watching (announcing
   a win/loss/draw and the final score) rather than a small inline message;
   it's dismissible and reopenable ("View result") without losing your
-  place. From there, either player can step back and forth through the
-  finished game's move history (independently per viewer — one person
-  browsing old moves doesn't affect what anyone else sees), and either can
-  request a rematch, which the other player has to accept or decline
-  before a new game actually deals. Seats free up again once a game is
-  over (whether it finished naturally or a rematch was declined), the same
-  as before a game starts.
+  place. The finished board itself offers just two ways on: play again
+  (a rematch, which in a room the other player has to accept or decline
+  before a new game deals), or **Review game**. Seats free up again once a
+  game is over (whether it finished naturally or a rematch was declined),
+  the same as before a game starts.
 - A second solo mode, **Play vs computer (live eval)** (`/play/live`),
   runs the anytime search (`cardgame.search_alt`) continuously on
   whatever the current position is, streaming a live move-ranking panel
@@ -350,32 +348,72 @@ By default this serves on `http://127.0.0.1:5000`.
   the panel just shows how far it got), and the background thread stops
   whenever nobody is connected. Rival moves' ranges are window-relative,
   as in any alpha-beta engine.
-- While stepping back through a finished game, positions near the end
-  also show a **Move comparison** panel — the same analysis as
-  `analyse_moves` (see `examples/Move comparison.ipynb`): every move
-  available from that position, ranked by how much it swings the average
-  final score relative to the best move under optimal play from both
-  sides, split into the effect on each player's own total, with the best
-  move and the move actually played badged. Computing this means walking
-  the entire remaining game tree with no pruning, so the work starts
-  *during* the game: each position is fixed the moment its move is made,
-  so once the game reaches a sensible starting point a background worker
-  (one per room, one position at a time) analyses the already-played
-  positions while the players think - and when it has caught up, it
-  keeps backtracking one position deeper with no ceiling at all, the
-  running game itself being the budget: a long, thoughtful game buys
-  itself review depth no fixed cutoff could. An analysis still in flight
-  when the game ends is abandoned cooperatively rather than left burning
-  CPU. At game end a drain fills the cheap tail immediately (skipping
-  anything the live worker finished), walking backwards adaptively
-  within a calibrated ceiling and time budget. Positions deeper than the
-  work ever reached simply don't show the panel.
-  The panel appears in both a room's own post-game history stepping and
-  the frozen "Recently finished games" review pages, computed once and
-  shared.
+- Every finished game gets its own **review page** (`/review/<game id>`,
+  linked from the finished board and from the "Recently finished games"
+  table): the board on the left and a sidebar on the
+  right holding the game report and the analysis of whichever position is
+  showing. It's read-only and detached from the room the game was played in,
+  which may have dealt a rematch since.
+- The sidebar leads with a **Game report** (`cardgame.report`, valued by
+  `cardgame.valuation`): each player's accuracy, best-move, mistake and
+  blunder counts, how many critical positions (exactly one move holds the
+  result) they found, and how the face-down reveals treated them. Under that,
+  a swing chart - one bar per analysed position, showing what it was worth on
+  a fixed Player 1 - Player 2 axis - and every move of the game, one line
+  each, with the points it gave away and a badge on the turning points
+  (blunder, mistake, only move found or missed, lucky or unlucky reveal).
+  Moves too deep to solve are listed greyed out; clicking any bar or move
+  steps the board there.
+  The accounting is exact rather than illustrative: a played move's change
+  in position value splits into the points the mover gave away and the
+  luck of the card they turned over (zero for a face-up card, which is
+  deterministic), and those two sums plus the first valued position's
+  value reconstruct the final score difference precisely.
+  The report needs far less than the move table below it - a position's own
+  value, its best move, and what the move played was worth - so it takes them
+  from one exact solve per position rather than a full slate, measured at
+  1.3s / 2.9s / 11.9s against 24s / 107s / >1800s at 16, 17 and 18 cards left.
+  Walking backwards makes the second half almost free: the move played leads to
+  the position already valued one step on, so a face-up card (which resolves
+  one way only) costs nothing extra and only a face-down one needs its other
+  resolutions solved. That is what carries the report several moves further
+  back than the table, and why the two must not be mixed - they break ties
+  between equal-ranking lines differently.
+- Pinned beneath it (or first, in the phone layout), positions near the end of the game also get a **Move comparison**
+  panel — the same analysis as `analyse_moves` (see
+  `examples/Move comparison.ipynb`): every move available from that position,
+  ranked by how much it swings the average final score relative to the best
+  move under optimal play from both sides, split into the effect on each
+  player's own total, with the best move and the move actually played badged.
+  Computing this means walking the entire remaining game tree with no pruning,
+  so the work starts *during* the game: each position is fixed the moment its
+  move is made, so once the game reaches a sensible starting point a
+  background worker (one per room, alongside the cheaper valuation worker the
+  report uses) analyses the already-played positions while the players think - and when it has caught
+  up, it keeps backtracking one position deeper with no ceiling at all, the
+  running game itself being the budget: a long, thoughtful game buys itself
+  review depth no fixed cutoff could. An analysis still in flight when the
+  game ends is abandoned cooperatively rather than left burning CPU. The
+  worker keeps going for a grace period after the game ends, pushing each
+  result to anyone on the review page as it lands, so the report fills out
+  while it's being read; positions deeper than the work ever reached offer a
+  "Calculate" button instead.
 
 Useful environment variables:
 
+- `CARDGAME_DEMO_GAME` - path (or `:`-separated paths) to pre-played,
+  pre-analysed games to insert into the finished-games history on start, for
+  developing the review page without playing (and waiting on the analysis of)
+  a real game each time.
+  Generate one with `cardgame-demo generate --out data/demo_game.pkl`: it
+  plays a bot-vs-bot game with a fraction of random moves mixed in (a
+  flawless game exercises none of the report's mistake/blunder paths),
+  then analyses it backwards from the end, saving after each position.
+  Re-run it on the same file to push the analysis deeper
+  (it resumes rather than starting over) and stop when the coverage is
+  enough. Each fixture carries the 4-letter room code it claims to have been
+  played in (`--code`, default `DEMO`), which is also its review URL:
+  `--code TEST` reviews at `/review/test`.
 - `CARDGAME_HOST` / `CARDGAME_PORT` - interface and port to bind (default `127.0.0.1:5000`)
 - `CARDGAME_DEBUG` - set to `1` to run Flask in debug/reload mode
 - `CARDGAME_SECRET_KEY` - session signing key; set this to a fixed value if

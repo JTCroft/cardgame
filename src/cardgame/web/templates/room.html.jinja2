@@ -1,5 +1,5 @@
 {% extends "base.html.jinja2" %}
-{% block title %}{% if review_entry_id %}Reviewing room {{ code }}{% else %}Room {{ code }}{% endif %} - Cross Kings{% endblock %}
+{% block title %}Room {{ code }} - Cross Kings{% endblock %}
 {% block nav_extra %}
 <span class="room-code">{{ code }}</span>
 {% endblock %}
@@ -12,7 +12,6 @@
 {% block scripts %}
 <script>
     ROOM_KEY = {{ code | tojson }};
-    REVIEW_ENTRY_ID = {{ (review_entry_id or none) | tojson }};
 
     // Claiming/leaving/kicking a seat are room-only concepts - a solo
     // game's seats are always both already filled (you and the computer),

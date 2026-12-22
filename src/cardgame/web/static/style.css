@@ -1,6 +1,11 @@
     /* Height of the sticky top nav, reserved above the board in the --cell
        height budget so the board still fits the viewport under it. */
-    :root { --nav-h: 56px; }
+    :root {
+        --nav-h: 56px;
+        /* Width of the review page's right-hand panel (see .review-sidebar);
+           the page reserves this much so the board never sits under it. */
+        --review-w: 470px;
+    }
     body {
         font-family: 'Arial', sans-serif;
         background-color: #333;
@@ -253,33 +258,15 @@
         flex-wrap: wrap;
     }
 
-    /* Sits below the hands (right column) at game over. Scales off --cell
-       (font + em-based padding/gap) so it stays on a single row and fits the
-       hands' width at every desktop size, rather than wrapping or overflowing. */
-    .history-stepper {
-        display: flex;
-        justify-content: center;
-        align-items: center;
-        gap: 0.4em;
-        margin: 10px 0;
-        font-size: calc(var(--cell) * 0.16);
-    }
-    .history-stepper button { padding: 0.35em 0.6em; }
-    .history-count {
-        display: inline-block;
-        min-width: 4.5em;
-        text-align: center;
-        white-space: nowrap;
-    }
     .move-analysis {
-        /* Match the (scaled) board width so it sits under the board. */
-        width: calc(var(--cell) * 6.5);
-        max-width: 100%;
-        margin: 10px 0;
+        /* Pinned to the foot of the review sidebar, under its scrolling part. */
+        flex: none;
+        box-sizing: border-box;
+        max-height: 60%;
+        overflow-y: auto;
         background: #2b2b2b;
-        border: 1px solid #4a4a4a;
-        border-radius: 8px;
-        padding: 10px 14px;
+        border-top: 1px solid #4a4a4a;
+        padding: 10px var(--review-pad);
     }
     .move-analysis h3 {
         margin: 4px 0 6px;
@@ -387,8 +374,247 @@
         font-size: 0.8em;
         color: #bbb;
     }
-    /* New game + Play from here, centred (relative to the move-comparison box
-       above it, so it shares the board's width). */
+    /* Post-game review: the board keeps the page, and the report lives in a
+       panel pinned flush to the right edge of the window, full height under
+       the nav and scrolling on its own. The page reserves its width so the
+       board centres in what's left, and --cell (see #game-state) is recomputed
+       against that. */
+    .page:has(.review-layout) {
+        padding-right: calc(var(--review-w) + 20px);
+    }
+    #game-state:has(.review-layout) {
+        --cell: min(
+            100px,
+            (100dvh - var(--nav-h) - 70px) / 9.5,
+            (100vw - var(--review-w) - 60px) / 9.58
+        );
+    }
+    .review-sidebar {
+        position: fixed;
+        top: var(--nav-h);
+        right: 0;
+        bottom: 0;
+        width: var(--review-w);
+        box-sizing: border-box;
+        --review-pad: 16px;
+        display: flex;
+        flex-direction: column;
+        background: #262626;
+        border-left: 1px solid #454545;
+        overscroll-behavior: contain;
+        z-index: 400;
+    }
+    .review-scroll {
+        flex: 1;
+        min-height: 0;
+        padding: 0 var(--review-pad);
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+    .review-sidebar-head {
+        display: flex;
+        flex: none;
+        align-items: baseline;
+        gap: 10px;
+        padding: 12px var(--review-pad) 10px;
+    }
+    .review-toggle { display: none; }
+    .review-sidebar-title {
+        font-size: 1.15em;
+        font-weight: bold;
+    }
+    .review-sidebar-score {
+        flex: 1;
+        color: #bbb;
+        font-size: 0.85em;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    /* Post-game report (see web/report_view.py). The sidebar is the panel, so
+       the report itself is flat inside it. */
+    .game-report {
+        width: 100%;
+        box-sizing: border-box;
+        margin: 0 0 10px;
+        padding: 0;
+    }
+    .report-coverage {
+        margin: 0 0 10px;
+        color: #999;
+        font-size: 0.82em;
+    }
+    .report-subhead {
+        margin: 16px 0 6px;
+        font-size: 0.95em;
+        color: #ddd;
+    }
+    .report-players {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+    }
+    .report-player {
+        background: #242424;
+        border: 1px solid #3d3d3d;
+        border-radius: 6px;
+        padding: 10px 12px;
+    }
+    .report-player-winner { border-color: #6b5a1f; }
+    .report-player-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 8px;
+    }
+    .report-player-name {
+        font-weight: bold;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .report-accuracy {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+    .report-accuracy-value {
+        font-size: 2.2em;
+        font-weight: bold;
+        line-height: 1;
+        font-variant-numeric: tabular-nums;
+    }
+    .report-accuracy-pct {
+        font-size: 0.45em;
+        color: #aaa;
+        margin-left: 2px;
+    }
+    .report-accuracy-label {
+        color: #aaa;
+        font-size: 0.78em;
+        line-height: 1.25;
+    }
+    .report-stats {
+        margin: 10px 0 0;
+        font-size: 0.88em;
+    }
+    .report-stats > div {
+        display: flex;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 2px 0;
+        border-bottom: 1px solid #333;
+    }
+    .report-stats > div:last-child { border-bottom: none; }
+    .report-stats dt { color: #aaa; }
+    .report-stats dd {
+        margin: 0;
+        font-variant-numeric: tabular-nums;
+    }
+    .stat-good { color: #8fdc9b; }
+    .stat-warn { color: #f0dfa8; }
+    .stat-bad { color: #f0a0a0; }
+
+    /* Swing chart: one bar per analysed position (plus the final score),
+       above the axis when Player 1 is ahead and below when Player 2 is (the
+       last one is the score actually reached, labelled "final"). The
+       transparent hit rects on top make each column clickable. */
+    .report-chart { margin-top: 16px; }
+    .report-chart-svg {
+        display: block;
+        width: 100%;
+        height: auto;
+    }
+    .report-axis { stroke: #6a6a6a; }
+    .report-axis-label {
+        fill: #888;
+        font-size: 11px;
+    }
+    .report-bar-p1 { fill: #7cb8ff; }
+    .report-bar-p2 { fill: #e8926e; }
+    .report-bar-hit {
+        fill: transparent;
+        cursor: pointer;
+    }
+    .report-bar-hit:hover { fill: rgba(255, 255, 255, 0.07); }
+    .report-bar-hit-current { fill: rgba(124, 184, 255, 0.2); }
+    /* Above and below the chart: which way the bars point for each player. */
+    .report-chart-side {
+        font-size: 0.8em;
+        color: #bbb;
+    }
+    .report-account {
+        margin: 14px 0 0;
+        font-size: 0.88em;
+        color: #bbb;
+        line-height: 1.5;
+    }
+    .report-account strong {
+        color: #eee;
+        font-variant-numeric: tabular-nums;
+    }
+    /* Every move of the game, one line each, in columns so they line up down
+       the list. Rows are striped, so a turning point (see report.NOTABLE_TAGS)
+       is marked by its leading edge, badge and full-strength text. The whole
+       row is the jump control. */
+    .report-moves {
+        list-style: none;
+        margin: 0 calc(-1 * var(--review-pad)); /* rows run edge to edge */
+        padding: 0;
+    }
+    .report-move {
+        display: grid;
+        grid-template-columns: 1.5em 4.2em 5.8em minmax(0, 1fr) 2.8em 4.8em;
+        align-items: baseline;
+        gap: 6px;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 3px var(--review-pad) 3px calc(var(--review-pad) - 3px);
+        text-align: left;
+        white-space: nowrap;
+        font: inherit;
+        font-size: 0.9em;
+        color: #949494;
+        background: none;
+        border: none;
+        border-left: 3px solid transparent;
+        border-radius: 0;
+        cursor: pointer;
+    }
+    .report-moves li:nth-child(odd) .report-move { background: #2e2e2e; }
+    .report-move:hover { background: #3d3d3d; }
+    .report-move-notable { color: #e2e2e2; }
+    .report-move-final { display: flex; color: #e2e2e2; }
+    .report-move-unsolved { color: #7a7a7a; }
+    .report-move-unsolved .cardtext.red { opacity: 0.6; }
+    .accent-bad { border-left-color: #d97070; }
+    .accent-warn { border-left-color: #d9c46a; }
+    .accent-good { border-left-color: #6bbf78; }
+    .accent-luck { border-left-color: #9a8fd8; }
+    .report-move-current { box-shadow: inset 0 0 0 1px rgba(124, 184, 255, 0.55); }
+    .move-number {
+        font-weight: bold;
+        font-variant-numeric: tabular-nums;
+    }
+    .move-player, .move-better {
+        font-size: 0.9em;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .move-points {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+    }
+    .move-badge { text-align: right; }
+    .move-badge .badge { margin-left: 0; }
+    .tag-bad { background: #4a2e2e; color: #f0b8b8; }
+    .tag-warn { background: #4a4326; color: #f0dfa8; }
+    .tag-good { background: #2e5c34; color: #b8f0c0; }
+    .tag-luck { background: #3a3355; color: #cfc4f0; }
+
+    /* New game / Review game under a finished board, and the same row at the
+       foot of the review sidebar. */
     .game-over-actions {
         display: flex;
         justify-content: center;
@@ -399,6 +625,7 @@
         width: calc(var(--cell) * 6.5);
         max-width: 100%;
     }
+    .review-sidebar .game-over-actions { width: 100%; }
 
     .game-container {
         /* --cell (the board/card/hand scale) is defined on #game-state so the
@@ -422,7 +649,7 @@
         align-items: center;
         gap: 30px;
         /* Sized by its widest child - the hand fan (a fixed-width .handarray)
-           during play, or the history stepper below it at game over. */
+           during play. */
     }
     .seat-header {
         display: flex;
@@ -900,6 +1127,14 @@
         .lobby-tabs .live-dot { display: none; }
     }
 
+    /* Smallest phones: keep the nav on one line beside a room code, since
+       --nav-h assumes it. */
+    @media (max-width: 360px) {
+        .site-nav { padding: 10px 8px; gap: 6px; }
+        .site-nav .brand { font-size: 1em; }
+        .room-code { font-size: 1.1em; padding: 4px 8px; }
+    }
+
     /* Mobile hand tabs, hidden on desktop */
     .mobile-hand-tabs { display: none; }
 
@@ -930,22 +1165,23 @@
         .page:has(#game-state) { padding: 8px 12px calc(var(--hand-h) + 54px); }
         /* Mobile scale: board cards are 1 x 1.4 --cell, hand cards 0.65 of
            that. Grows to fill the width (6.5 cells) or the height (8.9 cells
-           of board + 3.64 of hand), never below 40px. The fixed 153px is nav
+           of board + 3.64 of hand), never below --min-cell. The fixed 153px is nav
            56, gaps 20, hand panel padding/gaps 31, tabs 46. svh, not dvh, so
            the board doesn't resize as the browser toolbar hides on scroll.
            On .page because its padding needs the hand height too. */
         .page:has(#game-state) {
             --below-board: 0px;
-            --cell: max(40px, min(
-                (100vw - 24px) / 6.5,
+            --beside-board: 24px;
+            --min-cell: 40px;
+            --cell: max(var(--min-cell), min(
+                (100vw - var(--beside-board)) / 6.5,
                 (100svh - 153px - var(--below-board)) / 12.54
             ));
             --hand-h: calc(var(--cell) * 3.64 + 31px);
         }
-        /* Keep the review stepper / game-over buttons clear of the hand. */
-        .page:has(#game-state .history-stepper),
-        .page:has(#game-state .game-over-actions) { --below-board: 60px; }
-        #game-state { --cell: inherit; }
+        /* Keep the game-over buttons clear of the hand. */
+        .page:has(#game-state > .game-over-actions) { --below-board: 60px; }
+        #game-state, #game-state:has(.review-layout) { --cell: inherit; }
         /* Overlay messages rather than pushing the board under the hand. */
         .page:has(#game-state) .flash {
             position: fixed;
@@ -958,9 +1194,6 @@
            full width means wide content - the move-comparison table - scrolls
            inside its own overflow-x container instead of stretching the page. */
         #game-state { width: auto; }
-        /* .hands collapses (display:contents), so the history stepper it holds
-           becomes a game-container child - let it wrap onto its own line below
-           the board rather than sitting beside it. */
         .game-container { justify-content: center; margin: 4px 0 0; flex-wrap: wrap; row-gap: 0; }
         .hands { display: contents; }
         .board {
@@ -972,24 +1205,74 @@
             height: calc(var(--cell) * 7.5 + 2px);
             background-size: calc(var(--cell) * 1.1) calc(var(--cell) * 1.5);
         }
-        .history-stepper {
-            flex-basis: 100%; /* full line below the board */
-            margin: 10px 0;
-            gap: 4px;
-            font-size: 1rem; /* fixed here, not the desktop --cell scaling */
-        }
-        .history-stepper button {
-            padding: 6px 8px;
-        }
-        .history-count {
-            min-width: 3.5em;
-            font-size: 0.85em;
-        }
+        /* First in the opened report: it's about the move just picked. */
         .move-analysis {
-            width: 100%;
-            margin: 10px auto;
-            padding: 8px 10px;
+            order: 1;
+            max-height: none;
+            border-top: none;
+            border-bottom: 1px solid #4a4a4a;
             font-size: 0.95em;
+        }
+        .review-scroll {
+            order: 2;
+            flex: none;
+            padding-top: 10px;
+            overflow: visible;
+        }
+        /* The review sidebar becomes a strip of move numbers between the nav
+           and the hand; body.review-open widens it into the full report over
+           the board. */
+        .page:has(#game-state .review-layout) {
+            --strip-w: 44px;
+            --beside-board: calc(var(--strip-w) + 24px);
+            --min-cell: 38px;
+            padding-right: calc(var(--strip-w) + 12px);
+        }
+        .review-sidebar {
+            bottom: calc(var(--hand-h) + 46px);
+            --review-pad: 12px;
+            width: var(--strip-w);
+            overflow-y: auto;
+            z-index: 300;
+        }
+        .review-sidebar-head {
+            position: sticky;
+            top: 0;
+            z-index: 1;
+            align-items: center;
+            padding: 0;
+            background: #262626;
+            border-bottom: 1px solid #454545;
+        }
+        .review-toggle {
+            display: block;
+            flex: none;
+            width: 43px;
+            height: 40px;
+            padding: 0;
+            border: none;
+            border-radius: 0;
+            font-size: 1.5em;
+            line-height: 1;
+        }
+        .report-move { scroll-margin-top: 41px; }
+        body.review-open .review-sidebar {
+            width: min(100%, var(--review-w));
+        }
+        body.review-open .review-sidebar-head { padding-left: var(--review-pad); }
+        body:not(.review-open) .review-scroll { padding: 0; }
+        body:not(.review-open) .report-moves { margin: 0; }
+        body:not(.review-open) .move-analysis,
+        body:not(.review-open) .review-scroll > :not(.move-list),
+        body:not(.review-open) .review-sidebar-head > :not(.review-toggle),
+        body:not(.review-open) .move-list > .report-subhead,
+        body:not(.review-open) .report-move > :not(:first-child) { display: none; }
+        body:not(.review-open) .move-list { margin: 0; }
+        body:not(.review-open) .report-move {
+            display: block;
+            min-height: 36px;
+            padding: 0 3px 0 0;
+            text-align: center;
         }
         .outcome-heatmap-cell {
             font-size: 0.6em;
@@ -1000,6 +1283,12 @@
         .game-over-actions {
             width: auto;
         }
+        /* Turns alternate, so the player column is the one to lose. */
+        body.review-open .report-move:not(.report-move-final) {
+            grid-template-columns: 1.5em 5.6em minmax(0, 1fr) 2.8em 4.8em;
+            padding-block: 7px;
+        }
+        body.review-open .report-move .move-player { display: none; }
         .card {
             --w: var(--cell, 40px);
             --h: calc(var(--w) * 1.4);

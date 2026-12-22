@@ -1,12 +1,18 @@
-"""The post-game move-analysis worker and its thread pools.
+"""The post-game workers that feed the review, and their thread pools.
 
-A single worker per room (see _analysis_worker_loop) analyses already-played
-positions during the game and for a bounded grace period after it ends,
-streaming per-move results into the room's shared analysis cache and
-broadcasting them as they land. Explicit "Calculate" clicks go through
-start_ondemand_analysis on a separate pool.
+Two per room, both running during the game and for a bounded grace period
+after it ends, broadcasting as results land - to the room's own viewers and to
+anyone on the finished game's review page, which reads the same caches:
 
-Depends on rooms (room-state model), rendering (broadcast_state), and
+- _values_worker_loop solves each played position for the game report. One
+  solve per position, so it reaches far back through the game.
+- _analysis_worker_loop analyses every move from a position for the review's
+  move-comparison table. Far more expensive, so it covers only the endgame.
+
+Explicit "Calculate" clicks go through start_ondemand_analysis on a separate
+pool.
+
+Depends on rooms (room-state model), rendering (broadcast_room_and_review), and
 analysis_policy (feasibility predicates).
 """
 
@@ -17,15 +23,28 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from ..analysis import AnalysisAborted, analyse_moves_by_deadline
 from ..analysis_native import FINAL, NATIVE_AVAILABLE, iter_move_analyses
+from ..valuation import extend_values
 from .analysis_policy import analysis_attemptable
 from .extensions import app_holder
-from .rendering import broadcast_state
+from .rendering import broadcast_room_and_review
 
 __all__ = (
     "start_ondemand_analysis",
+    "start_values_worker_locked",
     "start_analysis_worker_locked",
     "ensure_analysis_worker",
 )
+
+# How long one pass of the valuation walk may spend. Positions cost several
+# times more the further back they go, so this bounds how deep the walk gets.
+# A solve can't be interrupted, so while a game is live the cap is also the
+# longest a finished game can wait for its report: keep it short, and leave
+# the deeper positions to the post-game walk.
+_VALUES_LIVE_CAP = 10
+_VALUES_CALL_CAP = 5 * 60
+# Cards left at which live valuation starts. Solves take up to ~3s at 17, ~10s
+# at 18 and mostly over 15s from 19, so earlier attempts are wasted CPU.
+_VALUES_LIVE_MAX_CARDS = 19
 
 
 # Hard per-call backstop, so a bad cost estimate can only tie up its own slot
@@ -206,10 +225,68 @@ def _submit(pool, code, room, cache, inflight, game, index, ended, deadline):
     call_deadline = min(deadline, safety) if ended else safety
     with room.lock:
         inflight.add(index)
-    broadcast = lambda: _in_app_context(lambda: broadcast_state(code, room))
+    broadcast = lambda: _in_app_context(lambda: broadcast_room_and_review(code, room))
     return pool.submit(
         _stream_analysis, cache, room.lock, position, index, call_deadline, broadcast
     )
+
+
+def _values_worker_loop(code, room):
+    """Value the room's played positions, newest first, for the game report.
+
+    Separate from the analysis worker below, and much cheaper: one solve per
+    position rather than a full slate, which reaches several moves further back
+    (see cardgame.valuation). Starts valuing once a live game is short enough
+    to solve, so the report is ready about when the game ends, and keeps walking
+    back through the post-game grace period. Exits when the walk reaches the
+    start of the game, when a pass adds nothing (the next position is out of
+    reach), or on the same conditions the analysis worker stops on.
+    """
+    released = False
+    try:
+        while True:
+            with room.lock:
+                game, game_id = room.game, room.game_id
+                values = room.values
+                ended = not game.needs_marker and not game.legal_moves
+                if ended:
+                    deadline = room.analysis_deadline
+                    if deadline is None or time.monotonic() >= deadline:
+                        return
+                elif not room.sid_players:
+                    return  # nobody watching a live game
+            if not ended and 36 - len(game.moves) > _VALUES_LIVE_MAX_CARDS:
+                time.sleep(1.0)
+                continue
+
+            broadcast = lambda _index: _in_app_context(
+                lambda: broadcast_room_and_review(code, room)
+            )
+            cap = _VALUES_CALL_CAP if ended else _VALUES_LIVE_CAP
+            filled = extend_values(
+                game,
+                values,
+                time.monotonic() + cap,
+                on_result=broadcast,
+                # Abandon the walk the moment the game moves on: the position
+                # just reached is cheap and wanted, the one being ground on is
+                # neither.
+                should_continue=lambda: room.game is game,
+            )
+            with room.lock:
+                if room.game_id != game_id or room.game is not game:
+                    continue  # a rematch or a fresh move - start the next pass
+                if "played" in values.get(0, {}) or not filled:
+                    # Back to the deal, or the next position is out of reach.
+                    # Released under the same lock, so a move landing now
+                    # starts a new worker rather than seeing this one running.
+                    room.values_running = False
+                    released = True
+                    return
+    finally:
+        if not released:
+            with room.lock:
+                room.values_running = False
 
 
 def _analysis_worker_loop(code, room):
@@ -277,7 +354,7 @@ def _analysis_worker_loop(code, room):
                 _abandon_futures(room, futures_cache, futures_inflight, futures)
                 forward_index = backward_index = None
                 if broadcast_on_exit:
-                    _in_app_context(lambda: broadcast_state(code, room))
+                    _in_app_context(lambda: broadcast_room_and_review(code, room))
                 return
 
             if futures and game_id != futures_game_id:
@@ -337,7 +414,7 @@ def _analysis_worker_loop(code, room):
 
             if not futures:
                 if ended:
-                    _in_app_context(lambda: broadcast_state(code, room))
+                    _in_app_context(lambda: broadcast_room_and_review(code, room))
                     return
                 # Not at the starting point yet, or everything back to the deal is done.
                 time.sleep(1.0)
@@ -348,6 +425,21 @@ def _analysis_worker_loop(code, room):
         _abandon_futures(room, futures_cache, futures_inflight, futures)
         with room.lock:
             room.analysis_running = False
+
+
+def start_values_worker_locked(code, room):
+    """Start the room's valuation worker if it isn't running and there's a
+    reason to - the same conditions the analysis worker starts on. Caller holds
+    room.lock."""
+    if room.values_running or not room.game.moves:
+        return
+    if room.game.legal_moves:
+        if not room.sid_players:
+            return
+    elif room.analysis_deadline is None or time.monotonic() >= room.analysis_deadline:
+        return
+    room.values_running = True
+    threading.Thread(target=_values_worker_loop, args=(code, room), daemon=True).start()
 
 
 def start_analysis_worker_locked(code, room):
@@ -367,8 +459,10 @@ def start_analysis_worker_locked(code, room):
 
 
 def ensure_analysis_worker(code, room):
-    """Start the room's analysis worker if there's a reason to and none is
-    running - see start_analysis_worker_locked. Called after joins and moves;
-    a cheap no-op otherwise."""
+    """Start the room's valuation and analysis workers if there's a reason to
+    and they aren't running - see start_values_worker_locked and
+    start_analysis_worker_locked. Called after joins and moves; a cheap no-op
+    otherwise."""
     with room.lock:
+        start_values_worker_locked(code, room)
         start_analysis_worker_locked(code, room)

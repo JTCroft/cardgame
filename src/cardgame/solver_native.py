@@ -83,8 +83,10 @@ def best_move(game, deadline=None):
 
     Native-backed by the iterative-deepening + gate engine, falling back to the
     pure-Python `_solve_python` reference when the native core is unavailable.
-    A `deadline` (seconds) requires the native core - the pure-Python search
-    can't be interrupted - and the call returns None if it trips before
+    `deadline` is seconds *from now*, not an absolute time.monotonic() one (as
+    analysis.analyse_moves_by_deadline takes) - it requires the native core,
+    since the pure-Python search can't be interrupted, and the call returns
+    None if it trips before
     finishing (the caller keeps whatever it already had). The best move and its
     value match the pure-Python reference; rival-move values are valid upper
     bounds that may differ numerically.

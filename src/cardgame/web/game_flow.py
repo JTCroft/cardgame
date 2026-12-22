@@ -9,7 +9,7 @@ import random
 import time
 
 from ..ai import choose_move, choose_placement
-from .analysis_worker import start_analysis_worker_locked
+from .analysis_worker import start_analysis_worker_locked, start_values_worker_locked
 from .rendering import broadcast_state, room_summary_locked
 from .rooms import finished_rooms, finished_rooms_lock
 
@@ -36,9 +36,12 @@ def record_room_finished_locked(code, room):
     entry["id"] = room.game_id
     entry["game"] = room.game
     entry["history_index"] = {}
-    # One shared analysis cache for the room's review and this frozen entry.
+    # Sockets on this entry's /review/<id> page - see rooms.review_sids.
+    entry["sids"] = {}
+    # One shared set of caches for the room's review and this frozen entry.
     if room.analysis is None:
         room.analysis = {}
+    entry["values"] = room.values
     # Give the worker _ANALYSIS_TIME_CAP more seconds to keep backtracking.
     room.analysis_deadline = time.monotonic() + _ANALYSIS_TIME_CAP
     entry["analysis"] = room.analysis
@@ -47,6 +50,7 @@ def record_room_finished_locked(code, room):
     # Copied by value: a frozen entry's deadline refers to this match only,
     # even after a rematch repurposes the live room's field.
     entry["analysis_deadline"] = room.analysis_deadline
+    start_values_worker_locked(code, room)
     start_analysis_worker_locked(code, room)
     with finished_rooms_lock:
         finished_rooms.append(entry)

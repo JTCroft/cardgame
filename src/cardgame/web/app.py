@@ -4,7 +4,9 @@ Two players share a game at /room/<4 letter code>; visiting auto-claims a
 vacant seat, later visitors spectate. /play is the same room model keyed by
 the visitor's own player id, with the computer seated in the other seat. A
 solo game is just a room whose second seat is computer-played. /rooms lists
-live rooms; finished games are reviewable from a frozen snapshot.
+live rooms. A finished game is frozen into a snapshot and reviewed on its own
+page, /review/<game id> - board and game report, read-only and
+independent of the room, which may have dealt a rematch since.
 
 There's no server-side session: each browser generates a player id (UUID)
 and display name in localStorage, sent up with every event. The initial
@@ -14,9 +16,11 @@ socket once the page's JS supplies its identity.
 State is in-memory and per-process. This module owns the HTTP routes and
 Socket.IO handlers; supporting concerns are split into siblings: rooms.py
 (state + lifecycle helpers + identity validation), rendering.py (per-viewer
-render/broadcast + view models), analysis_worker.py (post-game analysis),
-analysis_policy.py (feasibility/grace-period predicates), game_flow.py
-(computer turn + freezing finished games), extensions.py (shared socketio).
+render/broadcast + view models for both the game and the review),
+report_view.py (the review's game-report panel), analysis_worker.py (post-game
+analysis), analysis_policy.py (feasibility/grace-period predicates),
+game_flow.py (computer turn + freezing finished games), extensions.py (shared
+socketio).
 """
 
 import importlib.metadata
@@ -44,13 +48,14 @@ from ..solver_native import NATIVE_AVAILABLE as _SOLVER_NATIVE
 from .analysis_policy import grace_period_over
 from .analysis_worker import ensure_analysis_worker, start_ondemand_analysis
 from .extensions import app_holder, socketio
+from .fixture import install_demo_games
 from .game_flow import maybe_play_computer_move, record_room_finished_locked
 from .rendering import (
+    broadcast_review_state,
     broadcast_state,
     lobby_active_summaries,
     lobby_finished_summaries,
     render_room_review_state,
-    render_state,
 )
 from .rooms import (
     MAX_NAME_LENGTH,
@@ -65,6 +70,7 @@ from .rooms import (
     random_unused_code,
     resolve_or_create_room_for_join,
     resolve_room_key,
+    review_sids,
     rooms,
     sid_index,
     sid_index_lock,
@@ -232,13 +238,17 @@ def create_app():
 
     @app.get("/review/<entry_id>")
     def review(entry_id):
-        # Dispatch on the frozen entry's is_solo flag (solo vs room template).
+        # The post-game report and move-by-move review of a finished game: its
+        # own page and template, read-only and detached from the room the game
+        # was played in (which may have dealt a rematch since).
         entry = find_finished_room_entry(entry_id)
         if entry is None:
             abort(404, description="That finished game could no longer be found.")
-        if entry["is_solo"]:
-            return render_template("play.html.jinja2", review_entry_id=entry_id)
-        return render_template("room.html.jinja2", code=entry["code"], review_entry_id=entry_id)
+        return render_template(
+            "review.html.jinja2",
+            review_entry_id=entry_id,
+            code=None if entry["is_solo"] else entry["code"],
+        )
 
     @app.get("/room/<code>")
     def room_view(code):
@@ -266,6 +276,9 @@ socketio.init_app(app, async_mode="threading")
 # Background threads in rooms.py render templates; they need the app to
 # enter an app context (see extensions.app_holder).
 app_holder["app"] = app
+# Pre-played, pre-analysed games for developing the review page against.
+# No-op unless CARDGAME_DEMO_GAME points at one or more (see web/fixture.py).
+install_demo_games()
 
 
 @socketio.on("join")
@@ -276,8 +289,9 @@ def handle_join(data):
         socketio.emit("error_message", {"message": "Missing player id."}, to=request.sid)
         return
 
-    # review_entry_id names a frozen finished room for read-only review - a
-    # stateless path with no live RoomState to join.
+    # review_entry_id names a frozen finished game for read-only review - a
+    # separate page with no live RoomState to join. The socket is registered
+    # against the entry so analysis still landing can be pushed to it.
     review_entry_id = (data.get("review_entry_id") or "").strip()
     if review_entry_id:
         entry = find_finished_room_entry(review_entry_id)
@@ -288,6 +302,10 @@ def handle_join(data):
                 to=request.sid,
             )
             return
+        with finished_rooms_lock:
+            entry["sids"][request.sid] = player_id
+        with sid_index_lock:
+            review_sids[request.sid] = review_entry_id
         socketio.emit(
             "state", {"html": render_room_review_state(entry, player_id)}, to=request.sid
         )
@@ -629,51 +647,23 @@ def handle_place_marker(data):
     maybe_play_computer_move(code, room)
 
 
-@socketio.on("history_step")
-def handle_history_step(data):
-    data = data or {}
-    player_id = normalize_player_id(data.get("player_id"))
-    if player_id is None:
-        return
-    try:
-        delta = int(data.get("delta", 0))
-    except (TypeError, ValueError):
-        return
-
-    review_entry_id = (data.get("review_entry_id") or "").strip()
-    if review_entry_id:
-        entry = find_finished_room_entry(review_entry_id)
-        if entry is None:
-            socketio.emit(
-                "error_message",
-                {"message": "That finished game could no longer be found."},
-                to=request.sid,
-            )
-            return
-        with finished_rooms_lock:
-            total = len(entry["game"].moves)
-            current = entry["history_index"].get(player_id, total)
-            entry["history_index"][player_id] = max(0, min(total, current + delta))
+def _review_entry_for(data):
+    """The frozen finished game a review event names, or None (with an error
+    pushed to the client) if it's gone from the capped history."""
+    entry = find_finished_room_entry((data.get("review_entry_id") or "").strip())
+    if entry is None:
         socketio.emit(
-            "state", {"html": render_room_review_state(entry, player_id)}, to=request.sid
+            "error_message",
+            {"message": "That finished game could no longer be found."},
+            to=request.sid,
         )
-        return
-
-    code = resolve_room_key(data.get("code", ""), player_id)
-    room = rooms.get(code)
-    if room is None or not room.game_over:
-        return
-
-    with room.lock:
-        total = len(room.game.moves)
-        current = room.history_index.get(player_id, total)
-        room.history_index[player_id] = max(0, min(total, current + delta))
-
-    socketio.emit("state", {"html": render_state(code, room, player_id)}, to=request.sid)
+    return entry
 
 
 @socketio.on("history_goto")
 def handle_history_goto(data):
+    """Jump the review's board to a given position - the chart bars and move
+    rows of the game report."""
     data = data or {}
     player_id = normalize_player_id(data.get("player_id"))
     if player_id is None:
@@ -682,35 +672,13 @@ def handle_history_goto(data):
         index = int(data.get("index"))
     except (TypeError, ValueError):
         return
-
-    review_entry_id = (data.get("review_entry_id") or "").strip()
-    if review_entry_id:
-        entry = find_finished_room_entry(review_entry_id)
-        if entry is None:
-            socketio.emit(
-                "error_message",
-                {"message": "That finished game could no longer be found."},
-                to=request.sid,
-            )
-            return
-        with finished_rooms_lock:
-            total = len(entry["game"].moves)
-            entry["history_index"][player_id] = max(0, min(total, index))
-        socketio.emit(
-            "state", {"html": render_room_review_state(entry, player_id)}, to=request.sid
-        )
+    entry = _review_entry_for(data)
+    if entry is None:
         return
-
-    code = resolve_room_key(data.get("code", ""), player_id)
-    room = rooms.get(code)
-    if room is None or not room.game_over:
-        return
-
-    with room.lock:
-        total = len(room.game.moves)
-        room.history_index[player_id] = max(0, min(total, index))
-
-    socketio.emit("state", {"html": render_state(code, room, player_id)}, to=request.sid)
+    with finished_rooms_lock:
+        total = len(entry["game"].moves)
+        entry["history_index"][player_id] = max(0, min(total, index))
+    socketio.emit("state", {"html": render_room_review_state(entry, player_id)}, to=request.sid)
 
 
 @socketio.on("calculate_move")
@@ -727,47 +695,22 @@ def handle_calculate_move(data):
         index = int(data.get("index"))
     except (TypeError, ValueError):
         return
-    sid = request.sid
-
-    review_entry_id = (data.get("review_entry_id") or "").strip()
-    if review_entry_id:
-        entry = find_finished_room_entry(review_entry_id)
-        if entry is None:
-            return
-        if not grace_period_over(entry.get("analysis_deadline")):
-            return
-        start_ondemand_analysis(
-            entry["analysis"],
-            entry["analysis_inflight"],
-            entry["analysis_calc_started"],
-            finished_rooms_lock,
-            entry["game"],
-            index,
-            on_done=lambda: socketio.emit(
-                "state", {"html": render_room_review_state(entry, player_id)}, to=sid
-            ),
-        )
-        socketio.emit("state", {"html": render_room_review_state(entry, player_id)}, to=sid)
+    entry = _review_entry_for(data)
+    if entry is None or not grace_period_over(entry.get("analysis_deadline")):
         return
 
-    code = resolve_room_key(data.get("code", ""), player_id)
-    room = rooms.get(code)
-    if room is None:
-        return
-    with room.lock:
-        if not room.game_over or not grace_period_over(room.analysis_deadline):
-            return
-        game, game_id = room.game, room.game_id
-        cache, inflight, calc_started = room.analysis, room.analysis_inflight, room.analysis_calc_started
-
-    def on_done():
-        # Skip if the room has since rematched; the result waits on /review.
-        current = rooms.get(code)
-        if current is not None and current.game_id == game_id:
-            broadcast_state(code, current)
-
-    start_ondemand_analysis(cache, inflight, calc_started, room.lock, game, index, on_done=on_done)
-    broadcast_state(code, room)
+    start_ondemand_analysis(
+        entry["analysis"],
+        entry["analysis_inflight"],
+        entry["analysis_calc_started"],
+        finished_rooms_lock,
+        entry["game"],
+        index,
+        on_done=lambda: broadcast_review_state(entry),
+    )
+    socketio.emit(
+        "state", {"html": render_room_review_state(entry, player_id)}, to=request.sid
+    )
 
 
 @socketio.on("request_rematch")
@@ -852,6 +795,12 @@ def handle_disconnect():
     sid = request.sid
     with sid_index_lock:
         info = sid_index.pop(sid, None)
+        review_entry_id = review_sids.pop(sid, None)
+    if review_entry_id is not None:
+        entry = find_finished_room_entry(review_entry_id)
+        if entry is not None:
+            with finished_rooms_lock:
+                entry["sids"].pop(sid, None)
     if info is not None:
         code, _player_id = info
         room = rooms.get(code)

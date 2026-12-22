@@ -184,19 +184,20 @@
         showFlash(payload.message, awaitingState);
     });
 
-    // Shared by any page with a #game-state div - currently room.html.jinja2
-    // (live rooms) and play.html.jinja2 (solo play/spectate/review). Inert
-    // on pages without one, like index.html.jinja2 or rooms.html.jinja2.
+    // Shared by any page with a #game-state div - room.html.jinja2 (live
+    // rooms), play.html.jinja2 (solo play/spectate) and review.html.jinja2
+    // (a finished game's review). Inert on pages without one, like
+    // index.html.jinja2 or rooms.html.jinja2.
     //
     // ROOM_KEY names which room this page is about - either a 4-letter
     // multiplayer room code or another (or your own) player's id naming a
     // solo-vs-computer room; REVIEW_ENTRY_ID names a frozen, finished game
-    // instead, for read-only review. A room and a solo game are the same
-    // thing server-side (see app.py's module docstring), so one set of
-    // functions below covers both - room.html.jinja2/play.html.jinja2 just
-    // assign these two before they're used (safe: the "connect" event is
-    // always async, firing only after all synchronous <script> execution,
-    // including their own scripts block, has already run).
+    // instead, for read-only review, and is the only one review.html.jinja2
+    // sets. A room and a solo game are the same thing server-side (see
+    // app.py's module docstring), so one set of functions below covers both -
+    // the page templates just assign these before they're used (safe: the
+    // "connect" event is always async, firing only after all synchronous
+    // <script> execution, including their own scripts block, has already run).
     let ROOM_KEY = null;
     let REVIEW_ENTRY_ID = null;
     // A "Play from here" saved position (play.html.jinja2, /play-from route).
@@ -264,17 +265,68 @@
     function swapSeats() {
         socket.emit("swap_seats", withIdentity({ code: ROOM_KEY }));
     }
-    function historyStep(delta) {
-        socket.emit("history_step", withTarget({ delta: delta }));
-    }
     function historyGoto(index) {
         socket.emit("history_goto", withTarget({ index: index }));
+    }
+    // On a phone the review sidebar is a strip of move numbers beside the
+    // board; its toggle (hidden on desktop) opens the full report over it.
+    function applyReviewPanel() {
+        const toggle = document.getElementById("review-toggle");
+        const open = document.body.classList.contains("review-open");
+        toggle.textContent = open ? "\u00d7" : "\u2039";
+        toggle.setAttribute("aria-expanded", open);
+        toggle.setAttribute("aria-label", open ? "Close report" : "Open report");
+    }
+    function toggleReviewPanel() {
+        const open = document.body.classList.toggle("review-open");
+        applyReviewPanel();
+        if (open) reviewScroller().scrollTop = 0;
+        else showCurrentMove();
+    }
+    function showCurrentMove() {
+        const row = document.querySelector(".report-move-current");
+        if (row) row.scrollIntoView({ block: "nearest" });
+    }
+    function onPhoneReview() {
+        return document.getElementById("review-toggle").offsetParent !== null;
+    }
+    // The whole sidebar scrolls on a phone; on desktop only the part above
+    // the pinned comparison does.
+    function reviewScroller() {
+        return document.getElementById(onPhoneReview() ? "review-sidebar" : "review-scroll");
+    }
+    // Every re-render replaces the sidebar, so hold the move list where it was
+    // even if what's above it changed height, and keep a newly picked move
+    // clear of the comparison panel.
+    function saveReviewPlace() {
+        if (!document.getElementById("review-sidebar")) return null;
+        return {
+            scroll: reviewScroller().scrollTop,
+            listTop: document.querySelector(".move-list").getBoundingClientRect().top,
+            row: currentRowIndex(),
+        };
+    }
+    function currentRowIndex() {
+        return [...document.querySelectorAll(".report-move")]
+            .findIndex((row) => row.classList.contains("report-move-current"));
+    }
+    function restoreReviewPlace(place) {
+        if (!place) {
+            if (onPhoneReview()) showCurrentMove();
+            return;
+        }
+        const scroller = reviewScroller();
+        scroller.scrollTop = place.scroll;
+        if (!place.scroll) return;
+        const list = document.querySelector(".move-list");
+        scroller.scrollTop += list.getBoundingClientRect().top - place.listTop;
+        if (currentRowIndex() !== place.row && !onPhoneReview()) showCurrentMove();
     }
     // "Calculate" button in the move-analysis panel, for a position the
     // automatic post-game worker gave up on (see
     // rooms.start_ondemand_analysis) - the server pushes a fresh "state"
     // straight back once it's done (no polling needed here), the same way
-    // it replies to history_step/history_goto above.
+    // it replies to history_goto above.
     function calculateMove(index) {
         socket.emit("calculate_move", withTarget({ index: index }));
     }
@@ -327,7 +379,12 @@
 
     socket.on("state", (payload) => {
         const el = document.getElementById("game-state");
+        const reviewPlace = saveReviewPlace();
         if (el) el.innerHTML = payload.html;
+        if (document.getElementById("review-sidebar")) {
+            applyReviewPanel();
+            restoreReviewPlace(reviewPlace);
+        }
         if (awaitingState) {
             awaitingState = false;
             clearFlash();

@@ -1,7 +1,8 @@
 """View layer for rooms: turns a RoomState (or a frozen finished entry) into
 per-viewer template context, renders it, and pushes it to connected sockets.
 Also builds the lobby listing summaries and the post-game move-analysis panel
-(including its outcome heatmap).
+(including its outcome heatmap). The whole-game report panel above it is
+assembled in report_view.py from the same analysis cache.
 """
 
 import time
@@ -12,8 +13,10 @@ from flask import render_template
 from ..game import Game
 from .analysis_policy import analysis_feasible, grace_period_over
 from .extensions import socketio
+from .report_view import game_report_context
 from .rooms import (
     encode_game_state,
+    find_finished_room_entry,
     finished_rooms,
     finished_rooms_lock,
     rooms,
@@ -24,6 +27,8 @@ __all__ = (
     "render_state",
     "render_room_review_state",
     "broadcast_state",
+    "broadcast_review_state",
+    "broadcast_room_and_review",
     "room_summary_locked",
     "lobby_active_summaries",
     "lobby_finished_summaries",
@@ -108,14 +113,29 @@ def _move_analysis_context(cache, full_game, display_game, history_index, p1_nam
             started_ago = None
             if calc_started is not None and history_index in calc_started:
                 started_ago = time.monotonic() - calc_started[history_index]
-            return {"pending": True, "mover_name": mover_name, "started_ago": started_ago}
+            return {
+                "pending": True,
+                "mover_name": mover_name,
+                "move_number": history_index + 1,
+                "started_ago": started_ago,
+            }
         # A feasible position the worker hasn't reached is "coming soon", but
         # only while the grace period runs. Once it's over, fall through to the
         # "Calculate" button rather than spin forever.
         if analysis_feasible(display_game) and not grace_period_over:
-            return {"pending": True, "mover_name": mover_name, "started_ago": None}
+            return {
+                "pending": True,
+                "mover_name": mover_name,
+                "move_number": history_index + 1,
+                "started_ago": None,
+            }
         if grace_period_over:
-            return {"calculable": True, "mover_name": mover_name, "history_index": history_index}
+            return {
+                "calculable": True,
+                "mover_name": mover_name,
+                "move_number": history_index + 1,
+                "history_index": history_index,
+            }
         return None
     # A partial entry (see _stream_analysis) wraps the moves solved so far,
     # "streaming" True while calculating. A finished analysis is a plain
@@ -201,6 +221,7 @@ def _move_analysis_context(cache, full_game, display_game, history_index, p1_nam
         "done_count": done_count,
         "total_count": total_count,
         "mover_name": mover_name,
+        "move_number": history_index + 1,
         "opponent_name": opponent_name,
         "p1_name": p1_display,
         "p2_name": p2_display,
@@ -210,25 +231,28 @@ def _move_analysis_context(cache, full_game, display_game, history_index, p1_nam
 
 
 def _room_context(code, room, player_id):
-    """Build the (viewer-specific) template context for a room's state."""
-    final_game = room.game
+    """Build the (viewer-specific) template context for a room's state.
+
+    A room only ever shows its own current position - the live game, or the
+    board it finished on. Stepping back through the game and every analysis
+    panel belong to the separate review page (/review/<game id>) a finished
+    room links out to; see _room_review_context.
+    """
+    game = room.game
     game_over = room.game_over
     game_started = room.game_started
     my_seat = room.seat_of(player_id)
-
-    display_game, history_index, history_total = room.displayed_game(player_id)
-    viewing_history = game_over and history_index != history_total
 
     turn_seat = None if game_over else room.current_turn_seat
 
     # Placement phase: marker dealt but unplaced, both seats filled so seat 2
     # can choose. your_placement marks the viewer with the clickable cells.
-    needs_marker = display_game.needs_marker and room.both_seated
+    needs_marker = game.needs_marker and room.both_seated
     your_placement = needs_marker and my_seat == 2
 
     winner = None
     if game_over:
-        p1_score, p2_score = final_game.p1.score(), final_game.p2.score()
+        p1_score, p2_score = game.p1.score(), game.p2.score()
         if p1_score > p2_score:
             winner = 1
         elif p2_score > p1_score:
@@ -249,38 +273,21 @@ def _room_context(code, room, player_id):
         rematch_requested_by_me = room.rematch_requested_by == player_id
         rematch_requested_by_name = room.name_for_seat(room.seat_of(room.rematch_requested_by))
 
-    move_analysis = None
-    if game_over:
-        move_analysis = _move_analysis_context(
-            room.analysis,
-            final_game,
-            display_game,
-            history_index,
-            room.name_for_seat(1),
-            room.name_for_seat(2),
-            inflight=room.analysis_inflight,
-            calc_started=room.analysis_calc_started,
-            grace_period_over=grace_period_over(room.analysis_deadline),
-        )
-
-    # "Play from here": link to a fresh solo game from the reviewed position
-    # (see create_solo_room_from_state). Only for a non-terminal position.
-    play_from_state = (
-        encode_game_state(display_game)
-        if game_over and display_game.legal_moves
-        else None
-    )
+    # The finished game's own review page, once it's been frozen into history
+    # (see game_flow.record_room_finished_locked). Absent only if the entry has
+    # since been evicted from the capped finished_rooms list.
+    review_id = room.game_id if game_over and find_finished_room_entry(room.game_id) else None
 
     return {
         "code": code,
         "vs_computer": room.computer_seat is not None,
-        "game": display_game,
+        "game": game,
         "my_seat": my_seat,
         "my_name": room.player_names.get(player_id),
         "is_spectator": my_seat is None,
         "both_seated": room.both_seated,
         "your_turn": my_seat is not None and my_seat == turn_seat and room.both_seated,
-        "legal_moves": set() if (game_over or viewing_history) else display_game.legal_moves,
+        "legal_moves": set() if game_over else game.legal_moves,
         "needs_marker": needs_marker,
         "your_placement": your_placement,
         "starting_positions": Game._valid_starting_positions,
@@ -294,27 +301,37 @@ def _room_context(code, room, player_id):
         "p2_seated": room.occupied(2),
         "p1_disconnected": room.seat_disconnected(1),
         "p2_disconnected": room.seat_disconnected(2),
-        "p1_score": final_game.p1.score(),
-        "p2_score": final_game.p2.score(),
+        "p1_score": game.p1.score(),
+        "p2_score": game.p2.score(),
         "seats_taken": len(room.seats) + (1 if room.computer_seat else 0),
-        "taken_card": display_game.taken_card if display_game.moves else None,
-        "history_index": history_index,
-        "history_total": history_total,
-        "viewing_history": viewing_history,
+        "taken_card": game.taken_card if game.moves else None,
         "show_game_over_modal": show_game_over_modal,
         "rematch_pending": room.rematch_requested_by is not None,
         "rematch_requested_by_me": rematch_requested_by_me,
         "rematch_requested_by_name": rematch_requested_by_name,
-        "move_analysis": move_analysis,
-        "play_from_state": play_from_state,
+        "review_id": review_id,
     }
 
 
+def _snapshot(cache):
+    """A stable copy of a cache a background worker may be writing to. The
+    workers add whole entries under the room lock, which the review path
+    doesn't hold; retrying absorbs the rare insert mid-copy."""
+    if not cache:
+        return {}
+    while True:
+        try:
+            return dict(cache)
+        except RuntimeError:
+            continue
+
+
 def _room_review_context(entry, viewer_id):
-    """Build the template context for one viewer reviewing a frozen finished
-    room (a finished_rooms entry), rather than the live RoomState _room_context
-    reads. The Game never changes; only this viewer's scrubbed-to position
-    (entry["history_index"]) does, so review reuses the live history flow.
+    """Build the template context for one viewer's review of a finished game (a
+    frozen finished_rooms entry) - the board plus the report sidebar, rendered
+    from _review_state.html.jinja2 rather than the room's own _game_state. The
+    Game never changes; only this viewer's scrubbed-to position
+    (entry["history_index"]) and the analyses landing in the shared cache do.
     """
     game = entry["game"]
     total = len(game.moves)
@@ -362,11 +379,11 @@ def _room_review_context(entry, viewer_id):
         "history_index": history_index,
         "history_total": total,
         "viewing_history": history_index != total,
-        "show_game_over_modal": False,
-        "rematch_pending": False,
-        "rematch_requested_by_me": False,
-        "rematch_requested_by_name": None,
         "entry_id": entry["id"],
+        # Out of the review: back to the room this game was played in, or - a
+        # solo game having no room to return to - straight into a fresh one.
+        "back_url": "/play" if entry["is_solo"] else f"/room/{entry['code']}",
+        "back_label": "Play again" if entry["is_solo"] else "Back to room",
         "move_analysis": _move_analysis_context(
             entry.get("analysis"),
             game,
@@ -378,6 +395,16 @@ def _room_review_context(entry, viewer_id):
             calc_started=entry.get("analysis_calc_started"),
             grace_period_over=grace_period_over(entry.get("analysis_deadline")),
         ),
+        "game_report": game_report_context(
+            _snapshot(entry.get("values")),
+            game,
+            entry["p1_name"],
+            entry["p2_name"],
+            history_index,
+            analysis=_snapshot(entry.get("analysis")),
+        ),
+        # Whether a missing report is still on its way.
+        "report_pending": not grace_period_over(entry.get("analysis_deadline")),
         # See _room_context - a link to play on from the reviewed position.
         "play_from_state": (
             encode_game_state(display_game) if display_game.legal_moves else None
@@ -387,7 +414,7 @@ def _room_review_context(entry, viewer_id):
 
 def render_room_review_state(entry, viewer_id):
     context = _room_review_context(entry, viewer_id)
-    return render_template("_game_state.html.jinja2", **context)
+    return render_template("_review_state.html.jinja2", **context)
 
 
 def render_state(code, room, player_id):
@@ -406,6 +433,25 @@ def broadcast_state(code, room):
     for sid, player_id in sid_players.items():
         html = render_state(code, room, player_id)
         socketio.emit("state", {"html": html}, to=sid)
+
+
+def broadcast_review_state(entry):
+    """Push a fresh review page to everyone on this finished game's
+    /review/<id> - each viewer has their own scrubbed-to position."""
+    with finished_rooms_lock:
+        sids = dict(entry.get("sids", {}))
+    for sid, viewer_id in sids.items():
+        socketio.emit("state", {"html": render_room_review_state(entry, viewer_id)}, to=sid)
+
+
+def broadcast_room_and_review(code, room):
+    """Refresh the room's own viewers and anyone reviewing this match. The
+    review page reads the same analysis cache the room's worker is filling, so
+    results landing there have to reach both."""
+    broadcast_state(code, room)
+    entry = find_finished_room_entry(room.game_id)
+    if entry is not None:
+        broadcast_review_state(entry)
 
 
 def room_summary_locked(code, room):
