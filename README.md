@@ -310,7 +310,8 @@ By default this serves on `http://127.0.0.1:5000`.
   in position value splits into the points the mover gave away and the
   luck of the card they turned over (zero for a face-up card, which is
   deterministic), and those two sums plus the first valued position's
-  value reconstruct the final score difference precisely.
+  value reconstruct the final score difference precisely - which the report
+  sets out as a sum, from Player 1's side.
   The report needs far less than the move table below it - a position's own
   value, its best move, and what the move played was worth - so it takes them
   from one exact solve per position rather than a full slate, measured at

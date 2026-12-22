@@ -545,14 +545,30 @@
         color: #bbb;
     }
     .report-account {
-        margin: 14px 0 0;
+        width: 100%;
+        margin: 16px 0 0;
+        border-collapse: collapse;
         font-size: 0.88em;
-        color: #bbb;
-        line-height: 1.5;
     }
-    .report-account strong {
-        color: #eee;
+    .report-account th {
+        padding: 3px 0;
+        text-align: left;
+        font-weight: normal;
+        color: #aaa;
+    }
+    .report-account td,
+    .report-account thead th:last-child {
+        padding-left: 10px;
+        text-align: right;
+        white-space: nowrap;
         font-variant-numeric: tabular-nums;
+    }
+    .report-account tbody tr { border-top: 1px solid #333; }
+    .report-account tfoot tr { border-top: 2px solid #666; }
+    .report-account tfoot th,
+    .report-account tfoot td {
+        font-weight: bold;
+        color: #eee;
     }
     /* Every move of the game, one line each, in columns so they line up down
        the list. Rows are striped, so a turning point (see report.NOTABLE_TAGS)

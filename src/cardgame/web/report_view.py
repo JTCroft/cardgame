@@ -5,6 +5,8 @@ chart's SVG geometry, and the move-by-move list.
 Pure presentation; all of the actual measurement lives in cardgame.report.
 """
 
+import math
+
 from ..report import NOTABLE_TAGS, RESULT_FLIP_PCT, build_report
 
 __all__ = ("game_report_context",)
@@ -35,8 +37,6 @@ _BADGES = {
     "lucky": ("Lucky", "luck"),
     "unlucky": ("Unlucky", "luck"),
 }
-# Points given away below this are noise, not worth printing.
-_MIN_SHOWN_LOSS = 0.05
 
 
 def _player_card(report, seat, name):
@@ -168,7 +168,7 @@ def _verdict(record, game, compared=None):
     )
     label, colour = _BADGES.get(badge, (None, None))
     cost, best_marker, played_best = (
-        record["loss"], record["best_marker"], record["played_best"]
+        record["cost"], record["best_marker"], record["played_best"]
     )
     if compared and "streaming" not in compared:
         cost = -compared[record["marker"]]["combined"]
@@ -177,12 +177,16 @@ def _verdict(record, game, compared=None):
     position = game.undo(len(game.moves) - record["index"])
     best_card = position.board[best_marker[0]][best_marker[1]]
     error = badge in ("blunder", "missed_critical", "mistake")
-    points = record["luck"] if badge in ("lucky", "unlucky") else -cost
+    # Every valued row says something: points, or a tick for the best move.
+    if badge in ("lucky", "unlucky"):
+        points = record["luck"]
+    else:
+        points = None if played_best else -cost
     return {
         "badge": label,
         "colour": colour,
         "best": played_best,
-        "points": points if abs(points) >= _MIN_SHOWN_LOSS else None,
+        "points": points,
         "better": {
             "marker": best_marker,
             "card": best_card,
@@ -202,10 +206,39 @@ def _hint(badge, record, cost, played_best):
         return "Best move"
     if cost < 0:
         return f"Averaged {-cost:.2f} pts more than the best move, but with a worse chance of winning"
-    lost = f"Gave away {cost:.2f} pts"
+    lost = f"Gave away {cost:.2f} pts" if cost >= 0.005 else "Very slightly worse than the best move"
     if badge == "missed_critical":
         lost = f"Missed the only move that held the position. {lost}"
     return lost + (" and cost the result" if record["result_loss"] >= RESULT_FLIP_PCT else "")
+
+
+def _account(account, p1_name, p2_name):
+    """The final score difference as a sum, from Player 1's side: what the
+    first solved position was worth, plus luck and errors since. Rounded so the
+    figures shown add up exactly."""
+    if account is None:
+        return None
+    lines = [
+        (f"Evaluation before move {account['start_index'] + 1}", account["start_value"]),
+        ("Lucky face-down cards", account["lucky_p1"]),
+        ("Unlucky face-down cards", account["unlucky_p1"]),
+        (f"{p1_name}'s non-optimal moves", -account["p1_loss"]),
+        (f"{p2_name}'s non-optimal moves", account["p2_loss"]),
+    ]
+    # Largest remainder: round down to hundredths, then hand out what's missing.
+    exact = [round(100 * value, 6) for _label, value in lines]
+    cents = [math.floor(value) for value in exact]
+    short = 100 * account["final_diff"] - sum(cents)
+    by_remainder = sorted(range(len(lines)), key=lambda i: cents[i] - exact[i])
+    for i in by_remainder[:short]:
+        cents[i] += 1
+    return {
+        "lines": [
+            {"label": label, "value": value / 100}
+            for (label, _value), value in zip(lines, cents)
+        ],
+        "final": account["final_diff"],
+    }
 
 
 def game_report_context(values, game, p1_name, p2_name, history_index, analysis=None):
@@ -230,7 +263,7 @@ def game_report_context(values, game, p1_name, p2_name, history_index, analysis=
         "p2_name": p2_display,
         "chart": _chart(report, game, history_index),
         "moves": moves,
-        "account": report["account"],
+        "account": _account(report["account"], p1_display, p2_display),
         "analysed": report["analysed"],
         "total": report["total"],
         "first_move_number": report["first_index"] + 1,

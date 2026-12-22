@@ -92,17 +92,21 @@
             </div>
 
             {% if game_report.account %}
-            {# The decomposition is exact: value + luck - errors telescopes to the
-               final score (see cardgame/report.py). #}
-            <p class="report-account">
-                Before move {{ game_report.account.start_index + 1 }} the position was worth
-                <strong>{{ "%+.2f"|format(game_report.account.start_value) }}</strong> to {{ game_report.p1_name }}.
-                {{ game_report.p1_name }} gave away <strong>{{ "%.2f"|format(game_report.account.p1_loss) }}</strong> pts from there
-                and {{ game_report.p2_name }} <strong>{{ "%.2f"|format(game_report.account.p2_loss) }}</strong>, while the face-down
-                cards swung <strong>{{ "%.2f"|format(game_report.account.luck_p1|abs) }}</strong> pts
-                {{ (game_report.p1_name if game_report.account.luck_p1 >= 0 else game_report.p2_name) }}'s way &mdash;
-                adding up to the final <strong>{{ "%+d"|format(game_report.account.final_diff) }}</strong>.
-            </p>
+            {# The final score as a sum, exact by construction (see
+               cardgame/report.py). #}
+            <table class="report-account" aria-label="How the final score difference came about">
+                <thead>
+                    <tr><th scope="col"></th><th scope="col">Point difference</th></tr>
+                </thead>
+                <tbody>
+                    {% for line in game_report.account.lines %}
+                    <tr><th scope="row">{{ line.label }}</th><td>{{ ("%+.2f"|format(line.value))|replace("-", "\u2212") if line.value else "0.00" }}</td></tr>
+                    {% endfor %}
+                </tbody>
+                <tfoot>
+                    <tr><th scope="row">Final score difference ({{ p1_score }} &ndash; {{ p2_score }})</th><td>{{ ("%+d"|format(game_report.account.final))|replace("-", "\u2212") if game_report.account.final else "0" }}</td></tr>
+                </tfoot>
+            </table>
             {% endif %}
 
         </section>

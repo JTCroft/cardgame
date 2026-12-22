@@ -207,7 +207,8 @@ def build_report(game, values):
     ``account``   where the final score difference came from, present only
                   when the valued moves run unbroken to the end of the game:
                   the first valued position's value, what each player's choices
-                  cost, and the net luck - which sum to the final score
+                  cost, and the reveals that fell for and against
+                  Player 1 - which sum to the final score
                   difference on the P1 - P2 axis exactly. The per-player costs
                   here are signed (see "cost" above).
     ``analysed``/``total``/``first_index``  analysis coverage.
@@ -252,12 +253,18 @@ def build_report(game, values):
     contiguous = indices == list(range(indices[0], total))
     account = None
     if contiguous:
+        # Every reveal by either player, as it fell for Player 1.
+        swings = [
+            record["luck"] if record["seat"] == 1 else -record["luck"]
+            for record in records
+        ]
         account = {
             "start_value": records[0]["value_before"],
             "start_index": indices[0],
             "p1_loss": players[1]["total_cost"],
             "p2_loss": players[2]["total_cost"],
-            "luck_p1": net_luck,
+            "lucky_p1": sum(swing for swing in swings if swing > 0),
+            "unlucky_p1": sum(swing for swing in swings if swing < 0),
             "final_diff": final_diff,
         }
 
