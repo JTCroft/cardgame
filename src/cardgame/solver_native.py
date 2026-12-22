@@ -8,19 +8,39 @@ differ numerically. Requires the optional cardgame-native package (`pip
 install ./native`); the pure-Python solver remains the reference / fallback.
 """
 
+import time
+
 from .game import ProbEval
 from .solver import SIGN_SCALE, _root_state, _FACT, _solve_python
 
 try:
     from cardgame_native import solve_root as _solve_root
     from cardgame_native import evaluate_root as _evaluate_root
+    from cardgame_native import SolveLimit as _NativeLimit
 except ImportError:
     _solve_root = None
     _evaluate_root = None
+    _NativeLimit = None
 
 NATIVE_AVAILABLE = _solve_root is not None
 
-__all__ = ("best_move", "evaluate_native", "NATIVE_AVAILABLE")
+__all__ = ("best_move", "evaluate_native", "SolveLimit", "NATIVE_AVAILABLE")
+
+
+class SolveLimit:
+    """A deadline (absolute time.monotonic(), None for unbounded) that can be
+    moved while a native solve is running under it. `cache_cap` bounds that
+    solve's memory: the entries each of its caches holds before being emptied."""
+
+    def __init__(self, deadline=None, cache_cap=None):
+        self.cache_cap = cache_cap
+        self.native = _NativeLimit() if _NativeLimit is not None else None
+        self.set(deadline)
+
+    def set(self, deadline):
+        self.deadline = deadline
+        if self.native is not None:
+            self.native.set(None if deadline is None else deadline - time.monotonic())
 
 
 def evaluate_native(game, deadline=None):
@@ -50,7 +70,7 @@ def evaluate_native(game, deadline=None):
     return prob, (tuple(marker) if marker is not None else None)
 
 
-def _run(engine, game, deadline):
+def _run(engine, game, deadline, limit=None):
     if engine is None:
         raise ImportError(
             "cardgame-native is not installed - build it with "
@@ -60,6 +80,8 @@ def _run(engine, game, deadline):
     result = engine(
         [-1 if c is None else c for c in cells],
         cell, rows, cols, mi, mk, oi, ok, list(unknowns), deadline,
+        limit.native if limit is not None else None,
+        limit.cache_cap if limit is not None else None,
     )
     if result is None:               # deadline tripped before completion
         return None
@@ -76,7 +98,7 @@ def _run(engine, game, deadline):
     }
 
 
-def best_move(game, deadline=None):
+def best_move(game, deadline=None, limit=None):
     """Exact best move for `game`, as a dict {marker, value, sign_sum,
     score_sum, multiplicity, moves} (value ranks by 2w+d then score-sum).
     THE route when you want the move to play.
@@ -87,14 +109,15 @@ def best_move(game, deadline=None):
     analysis.analyse_moves_by_deadline takes) - it requires the native core,
     since the pure-Python search can't be interrupted, and the call returns
     None if it trips before
-    finishing (the caller keeps whatever it already had). The best move and its
+    finishing (the caller keeps whatever it already had). `limit` is a
+    SolveLimit, for a deadline that may move during the solve. The best move and its
     value match the pure-Python reference; rival-move values are valid upper
     bounds that may differ numerically.
 
     For the full outcome distribution use `Game.evaluate`; for one specific
     move's exact value use `analysis.move_value`."""
     if NATIVE_AVAILABLE:
-        return _run(_solve_root, game, deadline)
-    if deadline is not None:
+        return _run(_solve_root, game, deadline, limit)
+    if deadline is not None or limit is not None:
         return None  # the pure-Python search cannot be interrupted
     return _solve_python(game)

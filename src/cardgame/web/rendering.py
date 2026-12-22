@@ -2,7 +2,7 @@
 per-viewer template context, renders it, and pushes it to connected sockets.
 Also builds the lobby listing summaries and the post-game move-analysis panel
 (including its outcome heatmap). The whole-game report panel above it is
-assembled in report_view.py from the same analysis cache.
+assembled in report_view.py.
 """
 
 import time
@@ -28,7 +28,6 @@ __all__ = (
     "render_room_review_state",
     "broadcast_state",
     "broadcast_review_state",
-    "broadcast_room_and_review",
     "room_summary_locked",
     "lobby_active_summaries",
     "lobby_finished_summaries",
@@ -315,8 +314,7 @@ def _room_context(code, room, player_id):
 
 def _snapshot(cache):
     """A stable copy of a cache a background worker may be writing to. The
-    workers add whole entries under the room lock, which the review path
-    doesn't hold; retrying absorbs the rare insert mid-copy."""
+    workers don't share a lock with the review path; retrying absorbs the rare insert mid-copy."""
     if not cache:
         return {}
     while True:
@@ -347,6 +345,15 @@ def _room_review_context(entry, viewer_id):
         winner = 2
     else:
         winner = 0  # draw
+
+    # A player goes back to their room (or, solo, into a new game). Anyone else
+    # came from the room list - and opening the room could seat them in it.
+    if viewer_id not in entry.get("player_ids", ()):
+        back_url, back_label = "/rooms#finished", "Room list"
+    elif entry["is_solo"]:
+        back_url, back_label = "/play", "Play again"
+    else:
+        back_url, back_label = f"/room/{entry['code']}", "Back to room"
 
     return {
         "code": entry["code"],
@@ -380,10 +387,8 @@ def _room_review_context(entry, viewer_id):
         "history_total": total,
         "viewing_history": history_index != total,
         "entry_id": entry["id"],
-        # Out of the review: back to the room this game was played in, or - a
-        # solo game having no room to return to - straight into a fresh one.
-        "back_url": "/play" if entry["is_solo"] else f"/room/{entry['code']}",
-        "back_label": "Play again" if entry["is_solo"] else "Back to room",
+        "back_url": back_url,
+        "back_label": back_label,
         "move_analysis": _move_analysis_context(
             entry.get("analysis"),
             game,
@@ -404,7 +409,7 @@ def _room_review_context(entry, viewer_id):
             analysis=_snapshot(entry.get("analysis")),
         ),
         # Whether a missing report is still on its way.
-        "report_pending": not grace_period_over(entry.get("analysis_deadline")),
+        "report_pending": entry.get("report_running", False),
         # See _room_context - a link to play on from the reviewed position.
         "play_from_state": (
             encode_game_state(display_game) if display_game.legal_moves else None
@@ -435,23 +440,18 @@ def broadcast_state(code, room):
         socketio.emit("state", {"html": html}, to=sid)
 
 
-def broadcast_review_state(entry):
+def broadcast_review_state(entry, index=None):
     """Push a fresh review page to everyone on this finished game's
-    /review/<id> - each viewer has their own scrubbed-to position."""
+    /review/<id> - each viewer has their own scrubbed-to position. With
+    `index`, only to those looking at that position."""
     with finished_rooms_lock:
-        sids = dict(entry.get("sids", {}))
+        sids = {
+            sid: viewer_id
+            for sid, viewer_id in entry.get("sids", {}).items()
+            if index is None or entry["history_index"].get(viewer_id) == index
+        }
     for sid, viewer_id in sids.items():
         socketio.emit("state", {"html": render_room_review_state(entry, viewer_id)}, to=sid)
-
-
-def broadcast_room_and_review(code, room):
-    """Refresh the room's own viewers and anyone reviewing this match. The
-    review page reads the same analysis cache the room's worker is filling, so
-    results landing there have to reach both."""
-    broadcast_state(code, room)
-    entry = find_finished_room_entry(room.game_id)
-    if entry is not None:
-        broadcast_review_state(entry)
 
 
 def room_summary_locked(code, room):

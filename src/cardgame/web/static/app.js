@@ -323,8 +323,8 @@
         if (currentRowIndex() !== place.row && !onPhoneReview()) showCurrentMove();
     }
     // "Calculate" button in the move-analysis panel, for a position the
-    // automatic post-game worker gave up on (see
-    // rooms.start_ondemand_analysis) - the server pushes a fresh "state"
+    // automatic worker didn't reach (see
+    // analysis_worker.start_ondemand_analysis) - the server pushes a fresh "state"
     // straight back once it's done (no polling needed here), the same way
     // it replies to history_goto above.
     function calculateMove(index) {

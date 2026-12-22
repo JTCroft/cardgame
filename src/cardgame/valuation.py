@@ -17,8 +17,8 @@ coverage, since the cost of a position grows several-fold per move back.
 The other half is free. Walking the game backwards, the move actually played
 leads to the position already valued one step on, so for a face-up card - which
 resolves one way only - the played move is worth exactly the negation of that.
-Only a face-down card needs more: its value is the average over the unseen
-orderings, so the resolutions that did not happen are solved too (each a move
+Only a face-down card the solve didn't already value exactly needs more: its
+value is the average over the unseen orderings, so the resolutions that did not happen are solved too (each a move
 deeper, and cheaper than the position itself). That is what keeps luck and
 error separable - see cardgame.report.
 
@@ -34,6 +34,10 @@ from .solver import decode
 from .solver_native import best_move
 
 __all__ = ("extend_values", "value_of_position", "played_move_value")
+
+# Each position back costs at least about this many times the last, so one that
+# wouldn't fit the time left on that basis isn't started.
+_MIN_COST_GROWTH = 1.5
 
 
 def _remaining(deadline):
@@ -87,17 +91,16 @@ def _rival_gap(solved, multiplicity):
     )
 
 
-def value_of_position(position, deadline=None):
+def value_of_position(position, deadline=None, limit=None):
     """Exact value of a position from one solver call, in the mover's own
     perspective: mean final score difference, expected result (0-100, a draw
     counting half), the best move, and how far it beats the alternatives.
-    `deadline` is an absolute time.monotonic() one, as everywhere else in the
-    post-game path; None if it trips first, and the terminal case needs no
-    search at all.
+    `deadline` is an absolute time.monotonic() one and `limit` a SolveLimit;
+    None if either trips first. The terminal case needs no search at all.
     """
     if not position.legal_moves:
         return _terminal_value(position)
-    solved = best_move(position, _remaining(deadline))
+    solved = best_move(position, _remaining(deadline), limit)
     if solved is None:
         return None
     multiplicity = solved["multiplicity"]
@@ -111,6 +114,21 @@ def value_of_position(position, deadline=None):
         "gap_points": gap_points,
         "gap_result": gap_result,
         "unique_best": unique,
+        # The moves the solver valued exactly on the way, best included.
+        "exact": {
+            tuple(marker): _expected(value, multiplicity)
+            for marker, (value, exact) in solved["moves"].items()
+            if exact or tuple(marker) == tuple(solved["marker"])
+        },
+    }
+
+
+def _expected(value, multiplicity):
+    """A solver value as mean score difference and expected result."""
+    sign, score = decode(value)
+    return {
+        "mean": score / multiplicity,
+        "result": 100 * (sign + multiplicity) / (2 * multiplicity),
     }
 
 
@@ -119,14 +137,15 @@ def _negate(value):
     return {"mean": -value["mean"], "result": 100.0 - value["result"]}
 
 
-def played_move_value(game, index, values, deadline=None):
+def played_move_value(game, index, values, deadline=None, exact=None, limit=None):
     """What the move played at `index` was worth to the player who made it.
 
     Face-up cards resolve one way only, so the move is worth exactly the
     negation of the position it led to - already valued, one step on, by the
     backward walk. A face-down card is worth the average over the orderings the
     unseen cards could have taken, so the resolutions that did not happen are
-    solved as well. Returns None if `deadline` trips.
+    solved as well - unless `exact`, the position's own solve, already has it.
+    Returns None if `deadline` or `limit` trips.
     """
     following = values.get(index + 1)
     if following is None:
@@ -136,6 +155,8 @@ def played_move_value(game, index, values, deadline=None):
     marker = game.moves[index]
     if not position.board[marker[0]][marker[1]].facedown:
         return _negate(following)
+    if exact and marker in exact:
+        return exact[marker]
 
     # Every resolution carries the same chance weight (each child's own
     # multiplicity is (k-1)! of the position's k!), so a plain mean is right.
@@ -146,7 +167,7 @@ def played_move_value(game, index, values, deadline=None):
         if child.board[marker[0]][marker[1]] == revealed:
             child_value = following  # the one that actually happened
         else:
-            child_value = value_of_position(child, deadline)
+            child_value = value_of_position(child, deadline, limit)
             if child_value is None:
                 return None
         flipped = _negate(child_value)
@@ -155,50 +176,38 @@ def played_move_value(game, index, values, deadline=None):
     return {"mean": sum(means) / len(means), "result": sum(results) / len(results)}
 
 
-def extend_values(game, values, deadline=None, on_result=None, should_continue=None):
+def extend_values(game, values, deadline=None, on_result=None):
     """Walk a finished game backwards, filling `values` (index -> record) with
     each position's value and what the move played from it was worth. Stops at
-    the first position `deadline` cuts short, leaving everything already
-    computed in place; `on_result` runs after each index lands.
+    the first position `deadline` cuts short, or before one it almost certainly
+    would; `on_result` runs after each index lands. Skips what's already there,
+    so a walk can be resumed.
 
-    Returns the indices it completed, newest first. `should_continue`, checked
-    before each position, stops the walk early - a caller following a live game
-    uses it to abandon a deep position's turn when a move has been played,
-    since the new (cheap) positions matter more than one more step back.
-
-    Index `len(game.moves)` is the game as it stands, so the walk always has the
-    following position to hand - which is what makes a face-up move's value
-    free. Safe to call repeatedly as a game goes on: it fills in what's new,
-    completes what the previous pass left half-done (the position that was
-    newest then has a move played from it now), and skips the rest.
+    Returns the indices it completed, newest first.
     """
     total = len(game.moves)
     completed = []
     if total not in values:
-        # The game as it stands: its final score if it's over, else a solve -
-        # so the walk works mid-game too, and the review is ready the moment it
-        # ends. This is the cheapest position of the lot; cost grows going back.
+        # The final score, which the walk starts from.
         latest = value_of_position(game, deadline)
         if latest is None:
             return completed
         values[total] = latest
+    last_cost = 0.0
     for index in reversed(range(total)):
-        if should_continue is not None and not should_continue():
-            break
-        entry = values.get(index)
-        if entry is not None and "played" in entry:
+        if index in values:
             continue
+        started = time.monotonic()
+        if deadline is not None and started + _MIN_COST_GROWTH * last_cost > deadline:
+            break
+        entry = value_of_position(game.undo(total - index), deadline)
         if entry is None:
-            entry = value_of_position(game.undo(total - index), deadline)
-            if entry is None:
-                break
-        # A position valued while it was the newest has no played move yet;
-        # once the game moves on it needs one, so keep its value and fill that
-        # in rather than skipping the index as already done.
-        played = played_move_value(game, index, values, deadline)
+            break
+        played = played_move_value(game, index, values, deadline, entry.pop("exact"))
         if played is None:
             break
         values[index] = {**entry, "played": played}
+        last_cost = time.monotonic() - started
         completed.append(index)
         if on_result is not None:
             on_result(index)

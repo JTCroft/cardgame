@@ -83,25 +83,9 @@ class RoomState:
     rematch_requested_by: str | None = None
     # player_ids already shown the game-over modal.
     game_over_seen: set = field(default_factory=set)
-    # Exact position values, {move_index: valuation record} - what the game
-    # report reads. Cheap enough to reach far further back than `analysis`, and
-    # filled from the first move on. Shared with the frozen entry (same dict).
-    values: dict = field(default_factory=dict)
-    # At most one valuation worker runs per room while this is set.
-    values_running: bool = False
-    # Post-game move analyses, {move_index: analyse_moves(...)} - what the
-    # review's move-comparison table reads. Shared with the frozen
-    # finished_rooms entry (same dict). Reset to None on a fresh deal.
-    analysis: dict | None = None
-    # Move indices currently being analysed.
-    analysis_inflight: set = field(default_factory=set)
-    # monotonic() start time of each in-flight "Calculate" click.
-    analysis_calc_started: dict = field(default_factory=dict)
-    # At most one analysis worker runs per room while this is set.
-    analysis_running: bool = False
-    # monotonic() deadline for the worker's post-game grace period, set at game
-    # end. None while a game is in progress.
-    analysis_deadline: float | None = None
+    # Background preparation of this game's review (analysis_worker.ReviewJobs),
+    # until it's handed to the finished entry.
+    review: object | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def seat_of(self, player_id):
@@ -299,16 +283,15 @@ def get_or_create_room(code, solo=False):
 
 def deal_fresh_locked(room):
     """Reset a room to a brand-new dealt game (marker unplaced). Caller holds
-    room.lock. Clears the per-game rematch / history / analysis state that must
+    room.lock. Clears the per-game rematch state that must
     not carry over. Shared by the rematch handlers and the solo new-game path."""
+    if room.review is not None:
+        room.review.abandon()
+        room.review = None
     room.game = Game.deal(marker=None)
     room.game_id = secrets.token_hex(8)
     room.rematch_requested_by = None
     room.game_over_seen.clear()
-    room.values = {}
-    room.analysis = None
-    room.analysis_inflight = set()
-    room.analysis_calc_started = {}
 
 
 def random_unused_code():
@@ -377,5 +360,8 @@ def create_solo_room_from_state(player_id, game):
     room.computer_seat = 3 - mover_seat
     room.seats = {mover_seat: player_id}
     with rooms_lock:
+        replaced = rooms.get(player_id)
         rooms[player_id] = room
+    if replaced is not None and replaced.review is not None:
+        replaced.review.abandon()
     return player_id, room

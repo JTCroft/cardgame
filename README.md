@@ -158,7 +158,7 @@ analyse_moves(game)
 
 ### Fast exact best-move solver
 
-`cardgame.solve` is a from-scratch expectiminimax built for one job:
+`cardgame.best_move` is a from-scratch expectiminimax built for one job:
 finding the optimal move at the greatest possible depth, fast. Instead
 of comparing outcome distributions with the `(w + d/2, w, s)` order
 above - whose "prefer decisive outcomes" middle term is not reversed by
@@ -179,75 +179,27 @@ changes the chosen move in ~1% of positions, always between moves with
 identical win/draw/loss expectation.
 
 ```python
-from cardgame import solve
-result = solve(game)
+from cardgame import best_move
+result = best_move(game)
 result["marker"]     # best move
 result["sign_sum"]   # wins - losses over all outcomes (2w+d = sign_sum + m)
 result["score_sum"]  # cumulative score difference, the tie-break term
 result["moves"]      # per-move (value, exact_flag); non-exact = upper bound
 ```
 
-`solve_plain` is the exhaustive no-pruning reference used to validate
-it. The solver searches raw bitmask state with cached scoring (no Game
-object construction), and at 14-18 cards runs roughly 3-25x faster
-than `Game.evaluate` while returning the same best move; 19-card
-positions solve in seconds to minutes depending on facedown count.
-
-`solve_native` is the same solver backed by a Rust core (`native/`,
-PyO3 + maturin). It replicates the Python search's deterministic order
-and window arithmetic exactly, so its result dict is field-for-field
-identical to `solve`'s - verified on 120 oracle positions - while
-running a further ~9-20x faster (median 11x): 19-card positions solve
-in ~1-6s. The Python implementation remains the reference and works
-without any toolchain; the native core is an optional accelerator:
+It's backed by a Rust core (`native/`, PyO3 + maturin) that deepens iteratively
+and stops at the first exact pass. Without it, a pure-Python solver gives the
+same best move and value far more slowly; the values of rival moves are upper
+bounds, and may differ between the two. To build the native core:
 
 ```bash
 # requires a Rust toolchain (https://rustup.rs)
 uv pip install ./native
 ```
 
-### Iterative bounded search with live rankings
-
-`Game.evaluate` is depth-first, so it can say almost nothing until it is
-nearly finished. `cardgame.search_alt` runs the *same* evaluation - the
-identical &plusmn;26 unknown-outcome fills, sub-window arithmetic, move
-abandonment, and fail-high guard, so its results provably match - but
-resumably, one quantum at a time, with moves revisitable in any order.
-That turns the solver into an anytime search: at every step the root can
-report each move's partial outcome distribution, a best-to-worst ranking
-(ordered by the average of each move's already-resolved outcomes - nearby
-leaves correlate, so the resolved share is representative), the incumbent
-best move, and whether that move is already *proven* best (every rival
-abandoned or completed worse) - which can happen before its exact value
-is known, a stop the all-or-nothing depth-first solver cannot make.
-Subtrees small enough for the calibrated exact gate are solved by
-`Game.evaluate` directly, under the search's current window. Children are
-instantiated lazily and deleted as soon as they are merged, abandoned, or
-resolved, so live memory stays at a few dozen nodes even after tens of
-thousands of leaf solves. Benchmarked at 12-14 cards it runs at parity
-with a bare `Game.evaluate` call.
-
-```python
-from cardgame import live_search, format_snapshot
-
-for snapshot in live_search(game, budget=30):
-    print(format_snapshot(snapshot))   # live best-to-worst, updating
-
-# or drive the node iterator directly (the spec in search_alt's docstring)
-from cardgame import move_search_iterator
-root = move_search_iterator(game)
-for _ in root:
-    ...   # root.best_move, root.proven, per-move partials, at any point
-print(root.result)  # exact Evaluation, identical to Game.evaluate's
-```
-
-Displayed intervals for rival moves are window-relative, as in any
-alpha-beta engine: a rival cut off early shows "no better than" bounds
-rather than its exact value. `cardgame.search.BestFirstSearch` is an
-earlier variant of the same idea that keeps fully sound two-sided
-distribution bounds for every move (no window truncation) at the cost of
-substantially slower proving; it remains useful when honest two-sided
-bounds on *every* move matter more than speed.
+A native solve can be given a `deadline`, or a `SolveLimit`
+(`cardgame.solver_native`): a deadline that can be moved while the solve is
+running, with an optional cap on its memory.
 
 ### Bot development and strength testing
 
@@ -331,29 +283,19 @@ By default this serves on `http://127.0.0.1:5000`.
   something bypasses the UI.
 - When a game ends, a modal pops up once for everyone watching (announcing
   a win/loss/draw and the final score) rather than a small inline message;
-  it's dismissible and reopenable ("View result") without losing your
-  place. The finished board itself offers just two ways on: play again
+  it can be dismissed without losing your place. The finished board itself
+  offers just two ways on: play again
   (a rematch, which in a room the other player has to accept or decline
   before a new game deals), or **Review game**. Seats free up again once a
   game is over (whether it finished naturally or a rematch was declined),
   the same as before a game starts.
-- A second solo mode, **Play vs computer (live eval)** (`/play/live`),
-  runs the anytime search (`cardgame.search_alt`) continuously on
-  whatever the current position is, streaming a live move-ranking panel
-  to the page: each move's average outcome over the lines resolved so
-  far, bounds on its final score margin, how much of it has been
-  explored, and best/out badges as moves get proven or ruled out. The
-  search restarts whenever a move changes the position and pauses at a
-  per-position time/work cap (early positions are far too big to finish -
-  the panel just shows how far it got), and the background thread stops
-  whenever nobody is connected. Rival moves' ranges are window-relative,
-  as in any alpha-beta engine.
 - Every finished game gets its own **review page** (`/review/<game id>`,
-  linked from the finished board and from the "Recently finished games"
-  table): the board on the left and a sidebar on the
+  linked from the finished board and from the **Finished** tab of the room list): the board on the left and a sidebar on the
   right holding the game report and the analysis of whichever position is
   showing. It's read-only and detached from the room the game was played in,
-  which may have dealt a rematch since.
+  which may have dealt a rematch since. Players get a button back to their
+  room; anyone else goes back to the room list. The latest 20 finished games
+  are kept, in memory, so review links don't survive a restart.
 - The sidebar leads with a **Game report** (`cardgame.report`, valued by
   `cardgame.valuation`): each player's accuracy, best-move, mistake and
   blunder counts, how many critical positions (exactly one move holds the
@@ -375,32 +317,35 @@ By default this serves on `http://127.0.0.1:5000`.
   1.3s / 2.9s / 11.9s against 24s / 107s / >1800s at 16, 17 and 18 cards left.
   Walking backwards makes the second half almost free: the move played leads to
   the position already valued one step on, so a face-up card (which resolves
-  one way only) costs nothing extra and only a face-down one needs its other
-  resolutions solved. That is what carries the report several moves further
-  back than the table, and why the two must not be mixed - they break ties
-  between equal-ranking lines differently.
-- Pinned beneath it (or first, in the phone layout), positions near the end of the game also get a **Move comparison**
-  panel — the same analysis as `analyse_moves` (see
+  one way only) costs nothing extra, and only a face-down one the solve didn't
+  already value exactly needs its other resolutions solved. That is what carries the report several moves further
+  back than the table. The two break ties between equal-ranking lines
+  differently, so the summary and chart use only the report's own values, while
+  a move's row quotes the table's figures once it has them.
+- Pinned beneath it (or first, in the phone layout), positions near the end of
+  the game also get a **Move comparison** panel — the same analysis as `analyse_moves` (see
   `examples/Move comparison.ipynb`): every move available from that position,
   ranked by how much it swings the average final score relative to the best
   move under optimal play from both sides, split into the effect on each
   player's own total, with the best move and the move actually played badged.
-  Computing this means walking the entire remaining game tree with no pruning,
-  so the work starts *during* the game: each position is fixed the moment its
-  move is made, so once the game reaches a sensible starting point a
-  background worker (one per room, alongside the cheaper valuation worker the
-  report uses) analyses the already-played positions while the players think - and when it has caught
-  up, it keeps backtracking one position deeper with no ceiling at all, the
-  running game itself being the budget: a long, thoughtful game buys itself
-  review depth no fixed cutoff could. An analysis still in flight when the
-  game ends is abandoned cooperatively rather than left burning CPU. The
-  worker keeps going for a grace period after the game ends, pushing each
-  result to anyone on the review page as it lands, so the report fills out
-  while it's being read; positions deeper than the work ever reached offer a
-  "Calculate" button instead.
+  Computing this means valuing every legal move exactly, so it covers fewer
+  moves than the report.
+- Both are prepared in the background, starting during the game: a slow,
+  thoughtful game buys itself a deeper review. From 22 cards left (18 for the
+  comparison), each new position is tried for up to 10 seconds until one solves; from then on one job handles newly played
+  moves while another works backwards for as long as the game lasts. When it
+  ends, anything still running gets two more minutes before it's stopped, with
+  results pushed to the review page as they land. The work belongs to the game
+  rather than its room, so a rematch doesn't interrupt it. Every game shares
+  one server-wide limit on solves (`CARDGAME_REVIEW_SOLVES` below), finished
+  games going first.
+  Positions it didn't reach offer a "Calculate" button instead.
 
 Useful environment variables:
 
+- `CARDGAME_REVIEW_SOLVES` - how many review solves may run at once across the
+  whole server (default 3, at least 2). Each takes a core and about 150MB while
+  it runs; one slot is always kept free of long solves.
 - `CARDGAME_DEMO_GAME` - path (or `:`-separated paths) to pre-played,
   pre-analysed games to insert into the finished-games history on start, for
   developing the review page without playing (and waiting on the analysis of)

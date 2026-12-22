@@ -1,10 +1,8 @@
 //! Native core for cardgame.solver.
 //!
-//! Same algorithm as the Python solver, replicated deterministically:
-//! identical legal-cell order, root move order, order-preserving unknown
-//! removal at chance nodes, and fail-soft Star1 window arithmetic - so
-//! solve_native(game) equals solve(game) field-for-field, including the
-//! upper-bound values reported for pruned rival moves.
+//! Backs solver_native.best_move, Game.evaluate, the per-move analysis and the
+//! bot's midgame search. The best move and its value match the Python reference;
+//! rival moves' values are upper bounds that may differ from it.
 //!
 //! Node values are (sign_sum, score_sum) pairs under lexicographic
 //! order - the same ordered abelian group the Python solver packs into
@@ -14,7 +12,8 @@
 use pyo3::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 const SCORE_BOUND: i64 = 26;
@@ -206,14 +205,70 @@ fn score(hand: u32, kings: u8) -> i64 {
 // Search (port of solver._search / _chance, same deterministic order)
 // ---------------------------------------------------------------------------
 
+/// Nanoseconds since the first call, the clock SolveLimit deadlines are on.
+fn now_nanos() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_nanos() as u64
+}
+
+#[inline]
+fn limit_hit(at: &Arc<AtomicU64>) -> bool {
+    let at = at.load(Ordering::Relaxed);
+    at != u64::MAX && now_nanos() >= at
+}
+
+/// A deadline that can be moved while a solve is running under it.
+#[pyclass(frozen)]
+struct SolveLimit {
+    at: Arc<AtomicU64>,
+}
+
+#[pymethods]
+impl SolveLimit {
+    #[new]
+    #[pyo3(signature = (secs=None))]
+    fn new(secs: Option<f64>) -> Self {
+        let limit = SolveLimit { at: Arc::new(AtomicU64::new(u64::MAX)) };
+        limit.set(secs);
+        limit
+    }
+
+    /// Abort `secs` from now, or never if None.
+    #[pyo3(signature = (secs=None))]
+    fn set(&self, secs: Option<f64>) {
+        let at = secs.map_or(u64::MAX, |s| now_nanos() + (s.max(0.0) * 1e9) as u64);
+        self.at.store(at, Ordering::Relaxed);
+    }
+}
+
+/// Slots in Ctx.hints (64MB): each a hash tag, the cells taken (6 bits) and the
+/// move + 1 (6 bits). A lost or mistaken hint only affects the order moves are
+/// tried in.
+const HINT_SLOTS: usize = 1 << 23;
+const HINT_TAG: u64 = !0xfff;
+
+#[inline]
+fn hint_hash(key: &IdKey) -> u64 {
+    let (cell, rows, mi, mk, oi, ok) = *key;
+    let mut h = 0u64;
+    for v in [rows, mi as u64 | (oi as u64) << 32, cell as u64 | (mk as u64) << 8 | (ok as u64) << 16] {
+        h = (h ^ v).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        h ^= h >> 32;
+    }
+    h
+}
+
 struct Ctx {
     cells: [i64; 36], // -1 facedown, 0 king, else the card's hand bit
     unknowns: [i64; 12],
     deadline: Option<Instant>, // None => never aborts (exhaustive solve)
+    limit: Option<Arc<AtomicU64>>, // an adjustable deadline - see SolveLimit
+    cache_cap: usize, // entries at which `cache` is emptied, bounding memory
     nodes: u64,
     aborted: bool,
     // Iterative-deepening state (unused by the plain solve_root path).
     table: HashMap<IdKey, usize>, // best move per node, hoisted across passes
+    hints: Vec<u64>, // fixed-size stand-in for `table` when memory is capped
     cache: HashMap<IdKey, (V, i8)>, // gate bound cache (value, EXACT/LOWER/UPPER)
     trunc: bool,                  // a depth cutoff was hit this pass
 }
@@ -246,14 +301,45 @@ fn col_bit(cell: usize) -> u64 {
 }
 
 impl Ctx {
+    /// Note a node's best move for the next pass's ordering.
+    #[inline]
+    fn remember_best(&mut self, key: IdKey, target: usize) {
+        if self.hints.is_empty() {
+            self.table.insert(key, target);
+        } else {
+            // Pairs of slots: the first keeps the node nearest the root (the
+            // costliest to order badly), the second whatever came last.
+            let h = hint_hash(&key);
+            let pair = h as usize & (HINT_SLOTS - 2);
+            let taken = key.1.count_ones() as u64;
+            let entry = (h & HINT_TAG) | taken << 6 | (target as u64 + 1);
+            let kept = self.hints[pair];
+            let keep = kept != 0 && kept & HINT_TAG != h & HINT_TAG && (kept >> 6 & 63) < taken;
+            self.hints[pair + keep as usize] = entry;
+        }
+    }
+
+    #[inline]
+    fn recall_best(&self, key: &IdKey) -> Option<usize> {
+        if self.hints.is_empty() {
+            return self.table.get(key).copied();
+        }
+        let h = hint_hash(key);
+        let pair = h as usize & (HINT_SLOTS - 2);
+        self.hints[pair..pair + 2]
+            .iter()
+            .find(|&&slot| slot & 63 != 0 && slot & HINT_TAG == h & HINT_TAG)
+            .map(|&slot| (slot & 63) as usize - 1)
+    }
+
     #[inline]
     fn tick(&mut self) {
         self.nodes += 1;
         if self.nodes & 0x3ff == 0 {
-            if let Some(dl) = self.deadline {
-                if Instant::now() >= dl {
-                    self.aborted = true;
-                }
+            if self.deadline.is_some_and(|dl| Instant::now() >= dl)
+                || self.limit.as_ref().is_some_and(limit_hit)
+            {
+                self.aborted = true;
             }
         }
     }
@@ -413,6 +499,9 @@ impl Ctx {
         } else {
             UPPER
         };
+        if self.cache.len() >= self.cache_cap {
+            self.cache.clear();
+        }
         self.cache.insert(key, (v, flag));
         v
     }
@@ -439,7 +528,7 @@ impl Ctx {
             return self.leaf(mi, mk, oi, ok, nu);
         }
         let key = id_key(cell, rows, mi, mk, oi, ok);
-        let hint = self.table.get(&key).copied();
+        let hint = self.recall_best(&key);
         let mut best: Option<V> = None;
         let mut best_t = 0usize;
         for target in self.order(cell, rows, cols, mi, mk, hint) {
@@ -465,7 +554,7 @@ impl Ctx {
                 best = Some(v);
                 best_t = target;
                 if v >= beta {
-                    self.table.insert(key, best_t);
+                    self.remember_best(key, best_t);
                     return v;
                 }
                 if v > alpha {
@@ -473,7 +562,7 @@ impl Ctx {
                 }
             }
         }
-        self.table.insert(key, best_t);
+        self.remember_best(key, best_t);
         best.unwrap()
     }
 
@@ -534,7 +623,7 @@ impl Ctx {
         nu: usize, depth: i64,
     ) -> (Option<(usize, usize)>, V, Vec<MoveRow>) {
         let rkey = id_key(cell, rows, mi, mk, oi, ok);
-        let hint = self.table.get(&rkey).copied();
+        let hint = self.recall_best(&rkey);
         let order = self.order(cell, rows, cols, mi, mk, hint);
         let mut best: Option<(V, (usize, usize))> = None;
         let mut best_t = 0usize;
@@ -572,7 +661,7 @@ impl Ctx {
                 best_t = target;
             }
         }
-        self.table.insert(rkey, best_t);
+        self.remember_best(rkey, best_t);
         let (bv, bm) = best.unwrap();
         (Some(bm), bv, moves)
     }
@@ -673,10 +762,27 @@ impl AV {
 // feasible positions; a miss past the cap just recomputes that subtree).
 const AGG_CACHE_CAP: usize = 4_000_000;
 
+/// Whether a cache can take another entry. One with its own cap is emptied when
+/// full, so a long solve keeps caching what it's working on now.
+#[inline]
+fn has_room<T>(cache: &mut HashMap<IdKey, T>, cap: Option<usize>) -> bool {
+    match cap {
+        None => cache.len() < AGG_CACHE_CAP,
+        Some(cap) => {
+            if cache.len() >= cap {
+                cache.clear();
+            }
+            true
+        }
+    }
+}
+
 struct ACtx {
     cells: [i64; 36],
     unknowns: [i64; 12],
     deadline: Option<Instant>,
+    limit: Option<Arc<AtomicU64>>,
+    cache_cap: Option<usize>, // entries at which each cache is emptied; None => AGG_CACHE_CAP, kept full
     nodes: u64,
     aborted: bool,
     // Exact per-position aggregate memo, keyed like the solver's bound cache
@@ -692,10 +798,10 @@ impl ACtx {
     fn tick(&mut self) {
         self.nodes += 1;
         if self.nodes & 0x3ff == 0 {
-            if let Some(dl) = self.deadline {
-                if Instant::now() >= dl {
-                    self.aborted = true;
-                }
+            if self.deadline.is_some_and(|dl| Instant::now() >= dl)
+                || self.limit.as_ref().is_some_and(limit_hit)
+            {
+                self.aborted = true;
             }
         }
     }
@@ -760,7 +866,7 @@ impl ACtx {
         }
         let result = best.unwrap().0;
         // Don't cache a subtree cut short by the deadline (it's not exact).
-        if !self.aborted && self.cache.len() < AGG_CACHE_CAP {
+        if !self.aborted && has_room(&mut self.cache, self.cache_cap) {
             self.cache.insert(key, result);
         }
         result
@@ -1037,7 +1143,7 @@ impl ACtx {
             let css = child.v.0;
             // Fail-high only on strict sign_sum domination (keeps beta-ties exact).
             if css > beta {
-                if !self.aborted && self.bound_cache.len() < AGG_CACHE_CAP {
+                if !self.aborted && has_room(&mut self.bound_cache, self.cache_cap) {
                     self.bound_cache.insert(key, (child, LOWER));
                 }
                 return child;
@@ -1054,7 +1160,7 @@ impl ACtx {
             }
         }
         let b = best.unwrap();
-        if !self.aborted && self.bound_cache.len() < AGG_CACHE_CAP {
+        if !self.aborted && has_room(&mut self.bound_cache, self.cache_cap) {
             let flag = if b.v.0 < alpha0 { UPPER } else { EXACT };
             self.bound_cache.insert(key, (b, flag));
         }
@@ -1115,6 +1221,8 @@ fn new_actx(cells: Vec<i64>, unknowns: &[i64], deadline_secs: Option<f64>) -> Py
         cells: cells.try_into().unwrap(),
         unknowns: u,
         deadline: deadline_secs.map(|s| Instant::now() + Duration::from_secs_f64(s)),
+        limit: None,
+        cache_cap: None,
         nodes: 0,
         aborted: false,
         cache: HashMap::new(),
@@ -1173,14 +1281,17 @@ struct MoveAnalyzer {
 #[pymethods]
 impl MoveAnalyzer {
     #[new]
-    #[pyo3(signature = (cells, rows, cols, mi, mk, oi, ok, unknowns, deadline_secs=None))]
+    #[pyo3(signature = (cells, rows, cols, mi, mk, oi, ok, unknowns, deadline_secs=None, limit=None, cache_cap=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         cells: Vec<i64>, rows: u64, cols: u64, mi: u32, mk: u8, oi: u32, ok: u8,
-        unknowns: Vec<i64>, deadline_secs: Option<f64>,
+        unknowns: Vec<i64>, deadline_secs: Option<f64>, limit: Option<PyRef<'_, SolveLimit>>,
+        cache_cap: Option<usize>,
     ) -> PyResult<Self> {
         let nu = unknowns.len();
-        let ctx = new_actx(cells, &unknowns, deadline_secs)?;
+        let mut ctx = new_actx(cells, &unknowns, deadline_secs)?;
+        ctx.limit = limit.map(|l| l.at.clone());
+        ctx.cache_cap = cache_cap;
         Ok(MoveAnalyzer { ctx, rows, cols, mi, mk, oi, ok, nu })
     }
 
@@ -1318,9 +1429,12 @@ fn new_ctx(cells: Vec<i64>, unknowns: &[i64], deadline_secs: Option<f64>) -> PyR
         cells: cells.try_into().unwrap(),
         unknowns: u,
         deadline: deadline_secs.map(|s| Instant::now() + Duration::from_secs_f64(s)),
+        limit: None,
+        cache_cap: usize::MAX,
         nodes: 0,
         aborted: false,
         table: HashMap::new(),
+        hints: Vec::new(),
         cache: HashMap::new(),
         trunc: false,
     })
@@ -1332,13 +1446,19 @@ fn new_ctx(cells: Vec<i64>, unknowns: &[i64], deadline_secs: Option<f64>) -> PyR
 /// are valid upper bounds but, being order- and deepening-dependent, may
 /// differ from an exhaustive solve numerically. None on deadline.
 #[pyfunction]
-#[pyo3(signature = (cells, cell, rows, cols, mi, mk, oi, ok, unknowns, deadline_secs=None))]
+#[pyo3(signature = (cells, cell, rows, cols, mi, mk, oi, ok, unknowns, deadline_secs=None, limit=None, cache_cap=None))]
 #[allow(clippy::too_many_arguments)]
 fn solve_root(
     py: Python<'_>, cells: Vec<i64>, cell: usize, rows: u64, cols: u64, mi: u32,
     mk: u8, oi: u32, ok: u8, unknowns: Vec<i64>, deadline_secs: Option<f64>,
+    limit: Option<PyRef<'_, SolveLimit>>, cache_cap: Option<usize>,
 ) -> PyResult<Option<(Option<(usize, usize)>, (i64, i64), Vec<MoveRow>)>> {
     let mut ctx = new_ctx(cells, &unknowns, deadline_secs)?;
+    ctx.limit = limit.map(|l| l.at.clone());
+    if let Some(cap) = cache_cap {
+        ctx.cache_cap = cap;
+        ctx.hints = vec![0; HINT_SLOTS];
+    }
     let nu = unknowns.len();
 
     py.detach(move || {
@@ -2012,6 +2132,7 @@ fn cardgame_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(solve_root, m)?)?;
     m.add_function(wrap_pyfunction!(analyse_move, m)?)?;
     m.add_class::<MoveAnalyzer>()?;
+    m.add_class::<SolveLimit>()?;
     m.add_function(wrap_pyfunction!(evaluate_root, m)?)?;
     m.add_function(wrap_pyfunction!(heuristic_root, m)?)?;
     m.add_function(wrap_pyfunction!(heuristic_placement, m)?)?;

@@ -17,8 +17,8 @@ State is in-memory and per-process. This module owns the HTTP routes and
 Socket.IO handlers; supporting concerns are split into siblings: rooms.py
 (state + lifecycle helpers + identity validation), rendering.py (per-viewer
 render/broadcast + view models for both the game and the review),
-report_view.py (the review's game-report panel), analysis_worker.py (post-game
-analysis), analysis_policy.py (feasibility/grace-period predicates),
+report_view.py (the review's game-report panel), analysis_worker.py (preparing
+reviews in the background), analysis_policy.py (feasibility/grace-period predicates),
 game_flow.py (computer turn + freezing finished games), extensions.py (shared
 socketio).
 """
@@ -46,12 +46,11 @@ from ..cards import Card
 from ..game import Game
 from ..solver_native import NATIVE_AVAILABLE as _SOLVER_NATIVE
 from .analysis_policy import grace_period_over
-from .analysis_worker import ensure_analysis_worker, start_ondemand_analysis
+from .analysis_worker import start_ondemand_analysis, track_review_locked
 from .extensions import app_holder, socketio
 from .fixture import install_demo_games
 from .game_flow import maybe_play_computer_move, record_room_finished_locked
 from .rendering import (
-    broadcast_review_state,
     broadcast_state,
     lobby_active_summaries,
     lobby_finished_summaries,
@@ -273,7 +272,7 @@ def create_app():
 
 app = create_app()
 socketio.init_app(app, async_mode="threading")
-# Background threads in rooms.py render templates; they need the app to
+# Background threads in analysis_worker.py render templates; they need the app to
 # enter an app context (see extensions.app_holder).
 app_holder["app"] = app
 # Pre-played, pre-analysed games for developing the review page against.
@@ -390,6 +389,7 @@ def handle_join(data):
         needs_name = eligible and not can_auto_seat
         if eligible and can_auto_seat:
             room.seats[vacant_seat] = player_id
+        track_review_locked(room)
     with sid_index_lock:
         sid_index[sid] = (code, player_id)
 
@@ -403,7 +403,6 @@ def handle_join(data):
             socketio.emit("solo_prompt", pending_prompt, to=sid)
     # A solo computer in seat 2 places the marker once the human is seated.
     maybe_play_computer_move(code, room)
-    ensure_analysis_worker(code, room)
     _broadcast_lobby()
 
 
@@ -588,11 +587,12 @@ def handle_move(data):
         room.game = random.choice(outcomes)
         if room.game_over:
             record_room_finished_locked(code, room)
+        else:
+            track_review_locked(room)
 
     broadcast_state(code, room)
     _broadcast_lobby()
     maybe_play_computer_move(code, room)
-    ensure_analysis_worker(code, room)
     _broadcast_lobby()
 
 
@@ -699,15 +699,7 @@ def handle_calculate_move(data):
     if entry is None or not grace_period_over(entry.get("analysis_deadline")):
         return
 
-    start_ondemand_analysis(
-        entry["analysis"],
-        entry["analysis_inflight"],
-        entry["analysis_calc_started"],
-        finished_rooms_lock,
-        entry["game"],
-        index,
-        on_done=lambda: broadcast_review_state(entry),
-    )
+    start_ondemand_analysis(entry, index)
     socketio.emit(
         "state", {"html": render_room_review_state(entry, player_id)}, to=request.sid
     )
@@ -807,6 +799,8 @@ def handle_disconnect():
         if room is not None:
             with room.lock:
                 room.sid_players.pop(sid, None)
+                if room.review is not None:
+                    room.review.set_watched(bool(room.sid_players))
             # Refresh so watchers get the "Kick" button for the abandoned seat.
             broadcast_state(code, room)
             _broadcast_lobby()

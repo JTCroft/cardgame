@@ -178,9 +178,15 @@ aws ssm send-command --instance-ids "$(cardgame-id)" \
   --profile cardgame
 ```
 
-If the extra isn't installed the app still works - `solve_native`'s
-callers fall back to the pure-Python solver (the bot's exact-endgame
-gate scales its cost thresholds accordingly).
+If the extra isn't installed the app still works - the solver's callers
+fall back to pure Python (the bot's exact-endgame gate scales its cost
+thresholds accordingly).
+
+**Review solves.** The game reviews are solved in the background, during and
+after play. At most three solves run at once across the server, each keeping a
+core busy and taking about 150MB, which is sized for a t4g.micro. Set
+`CARDGAME_REVIEW_SOLVES` in `/etc/cardgame.env` and restart to change it; more memory
+allows more solves at once but barely speeds any one up.
 
 **Native rebuild gotcha (why the `--refresh`/`--reinstall` flags).** `uv
 sync` treats the `native/` package like any resolved dependency: once a

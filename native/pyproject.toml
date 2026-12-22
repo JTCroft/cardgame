@@ -4,8 +4,8 @@ build-backend = "maturin"
 
 [project]
 name = "cardgame-native"
-version = "0.2.1"
-description = "Rust core for cardgame.solver (exposes solve_root; use cardgame.solve_native)"
+version = "0.3.0"
+description = "Rust core for cardgame's exact solver and analysis (use cardgame.best_move)"
 requires-python = ">=3.9"
 
 [tool.maturin]

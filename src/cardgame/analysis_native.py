@@ -113,7 +113,7 @@ def _apply_deltas(move_data):
         data["best"] = data["eval"] == best["eval"]
 
 
-def iter_move_analyses(game, deadline=None):
+def iter_move_analyses(game, deadline=None, limit=None):
     """Solve each legal move in turn, yielding (marker, move_data-so-far) as
     each one lands, then (FINAL, move_data) once the best move, deltas and
     the winner's outcome distribution are all in.
@@ -130,7 +130,8 @@ def iter_move_analyses(game, deadline=None):
     re-sorting table. The final yield is field-for-field what analyse_moves
     returns.
 
-    Raises AnalysisAborted if `deadline` passes mid-walk; whatever was
+    Raises AnalysisAborted if `deadline`, or `limit` (a SolveLimit, which can
+    be moved during the walk), passes mid-walk; whatever was
     already yielded stays valid (the caller keeps it).
     """
     from .analysis import AnalysisAborted
@@ -143,7 +144,9 @@ def iter_move_analyses(game, deadline=None):
     cells, cell, rows, cols, mi, mk, oi, ok, unknowns = _root_state(game)
     cells_i = [-1 if c is None else c for c in cells]
     analyzer = _MoveAnalyzer(
-        cells_i, rows, cols, mi, mk, oi, ok, list(unknowns), _remaining(deadline)
+        cells_i, rows, cols, mi, mk, oi, ok, list(unknowns), _remaining(deadline),
+        limit.native if limit is not None else None,
+        limit.cache_cap if limit is not None else None,
     )
     move_data = {}
     for target in _legal_cells(cell, rows, cols):

@@ -9,7 +9,7 @@ import random
 import time
 
 from ..ai import choose_move, choose_placement
-from .analysis_worker import start_analysis_worker_locked, start_values_worker_locked
+from .analysis_worker import finish_review_locked, track_review_locked
 from .rendering import broadcast_state, room_summary_locked
 from .rooms import finished_rooms, finished_rooms_lock
 
@@ -21,15 +21,12 @@ _COMPUTER_MIN_MOVE_SECONDS = 1.0
 # Finished games kept in the /rooms "Recently finished games" table.
 _MAX_FINISHED_ENTRIES = 20
 
-# Background time the post-game worker keeps backtracking after a game ends.
-_ANALYSIS_TIME_CAP = 120.0
-
 
 def record_room_finished_locked(code, room):
     """Freeze this room's just-finished result into history.
 
     Caller must hold room.lock, so the snapshot reflects the move that just
-    finished the game. Starts the post-game analysis grace period.
+    finished the game. Starts preparing its review.
     """
     entry = room_summary_locked(code, room)
     # Reuse the match's own id so the /review URL stays fixed from deal time.
@@ -38,20 +35,9 @@ def record_room_finished_locked(code, room):
     entry["history_index"] = {}
     # Sockets on this entry's /review/<id> page - see rooms.review_sids.
     entry["sids"] = {}
-    # One shared set of caches for the room's review and this frozen entry.
-    if room.analysis is None:
-        room.analysis = {}
-    entry["values"] = room.values
-    # Give the worker _ANALYSIS_TIME_CAP more seconds to keep backtracking.
-    room.analysis_deadline = time.monotonic() + _ANALYSIS_TIME_CAP
-    entry["analysis"] = room.analysis
-    entry["analysis_inflight"] = room.analysis_inflight
-    entry["analysis_calc_started"] = room.analysis_calc_started
-    # Copied by value: a frozen entry's deadline refers to this match only,
-    # even after a rematch repurposes the live room's field.
-    entry["analysis_deadline"] = room.analysis_deadline
-    start_values_worker_locked(code, room)
-    start_analysis_worker_locked(code, room)
+    # Who played, so the review can offer them (and only them) the way back.
+    entry["player_ids"] = set(room.seats.values())
+    finish_review_locked(room, entry)
     with finished_rooms_lock:
         finished_rooms.append(entry)
         while len(finished_rooms) > _MAX_FINISHED_ENTRIES:
@@ -110,6 +96,8 @@ def maybe_play_computer_move(code, room):
                 room.game = random.choice(room.game.move(row, col))
                 if room.game_over:
                     record_room_finished_locked(code, room)
+                else:
+                    track_review_locked(room)
         broadcast_state(code, room)
         if placing:
             # Loop in case it's the computer's turn again (never is in practice).

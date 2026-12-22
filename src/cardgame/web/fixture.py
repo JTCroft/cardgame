@@ -109,8 +109,8 @@ def _analyse_tail(game, analysis, seconds, on_result):
     Running them anyway just takes cores away from the one position still
     within reach of the deadline.
 
-    Not bounded by analysis_attemptable either: that's the live server's policy
-    for not tying up a room's worker mid-game, whereas this runs once, offline,
+    Not bounded by analysis_feasible either: that's the live server's policy,
+    whereas this runs once, offline,
     where the only real limit is how long you're willing to wait.
     """
     total = len(game.moves)
