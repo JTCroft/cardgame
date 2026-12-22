@@ -138,6 +138,10 @@
         border-radius: 6px;
     }
     .flash {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
         background: #fce8b2;
         border: 1px solid #d4a017;
         color: #3a2e00;
@@ -145,6 +149,16 @@
         border-radius: 6px;
         margin-bottom: 15px;
     }
+    .flash-close {
+        background: none;
+        border: none;
+        padding: 0 4px;
+        color: inherit;
+        font-size: 1.4em;
+        line-height: 1;
+        cursor: pointer;
+    }
+    .flash-close:hover { background: none; opacity: 0.6; }
     /* Spectating indicator - lives inline in the sticky nav (see
        #spectator-badge in base.html), toggled via the hidden attribute. */
     .role-badge {
@@ -910,10 +924,36 @@
            room at the bottom so it doesn't sit on top of the board.
            Scoped to the game pages: this block also trips on viewport
            *height*, so an unscoped .page rule would shift the top of every
-           other page (and reserve 246px under it) on any short window.
+           other page (and reserve the hand's height under it) on any short window.
            Keyed on #game-state, which is in their initial markup, so the
            padding doesn't jump when the board arrives over the socket. */
-        .page:has(#game-state) { padding-top: 8px; padding-bottom: 246px; }
+        .page:has(#game-state) { padding: 8px 12px calc(var(--hand-h) + 54px); }
+        /* Mobile scale: board cards are 1 x 1.4 --cell, hand cards 0.65 of
+           that. Grows to fill the width (6.5 cells) or the height (8.9 cells
+           of board + 3.64 of hand), never below 40px. The fixed 153px is nav
+           56, gaps 20, hand panel padding/gaps 31, tabs 46. svh, not dvh, so
+           the board doesn't resize as the browser toolbar hides on scroll.
+           On .page because its padding needs the hand height too. */
+        .page:has(#game-state) {
+            --below-board: 0px;
+            --cell: max(40px, min(
+                (100vw - 24px) / 6.5,
+                (100svh - 153px - var(--below-board)) / 12.54
+            ));
+            --hand-h: calc(var(--cell) * 3.64 + 31px);
+        }
+        /* Keep the review stepper / game-over buttons clear of the hand. */
+        .page:has(#game-state .history-stepper),
+        .page:has(#game-state .game-over-actions) { --below-board: 60px; }
+        #game-state { --cell: inherit; }
+        /* Overlay messages rather than pushing the board under the hand. */
+        .page:has(#game-state) .flash {
+            position: fixed;
+            top: calc(var(--nav-h) + 8px);
+            left: 12px;
+            right: 12px;
+            z-index: 450;
+        }
         /* Not shrink-wrapped on mobile (the desktop centring trick): a definite
            full width means wide content - the move-comparison table - scrolls
            inside its own overflow-x container instead of stretching the page. */
@@ -921,25 +961,16 @@
         /* .hands collapses (display:contents), so the history stepper it holds
            becomes a game-container child - let it wrap onto its own line below
            the board rather than sitting beside it. */
-        .game-container { justify-content: center; margin-top: 4px; flex-wrap: wrap; }
+        .game-container { justify-content: center; margin: 4px 0 0; flex-wrap: wrap; row-gap: 0; }
         .hands { display: contents; }
         .board {
-            grid-template-columns: repeat(6, 40px);
-            grid-template-rows: repeat(6, 56px);
-            gap: 4px;
+            grid-template-rows: repeat(6, calc(var(--cell) * 1.4));
         }
         .board::before {
-            /* Same centering/truncation math as the desktop rule above,
-               just recomputed for the 40x56 mobile card size and 4px gap
-               (pitch 44x60): offset = (card size - 2px line) / 2, and
-               extent = (6 - 1) * pitch + 2px so the grid lines land
-               exactly on each row/column center and stop past the last
-               one instead of overshooting or falling short. */
-            top: 27px;
-            left: 19px;
-            width: 222px;
-            height: 302px;
-            background-size: 44px 60px;
+            /* The desktop rule's vertical math, for 1.4-ratio cards. */
+            top: calc(var(--cell) * 0.7 - 1px);
+            height: calc(var(--cell) * 7.5 + 2px);
+            background-size: calc(var(--cell) * 1.1) calc(var(--cell) * 1.5);
         }
         .history-stepper {
             flex-basis: 100%; /* full line below the board */
@@ -970,8 +1001,8 @@
             width: auto;
         }
         .card {
-            --w: 40px;
-            --h: 56px;
+            --w: var(--cell, 40px);
+            --h: calc(var(--w) * 1.4);
             display: flex;
             align-items: center;
             justify-content: center;
@@ -983,8 +1014,8 @@
             align-items: center;
             line-height: 1.05;
         }
-        .card .simple-label span:first-child { font-size: 20px; font-weight: 800; }
-        .card .simple-label span:last-child { font-size: 23px; }
+        .card .simple-label span:first-child { font-size: calc(var(--w) * 0.5); font-weight: 800; }
+        .card .simple-label span:last-child { font-size: calc(var(--w) * 0.575); }
 
         /* The desktop hand uses absolute positioning to fan cards out with
            an overlap, relying on the corner rank+suit still being readable
@@ -1006,26 +1037,18 @@
         }
         .hand > .card, .hand > .card-slot {
             position: static;
-            width: 40px;
-            height: 56px;
         }
         /* The board needs full-size cards so the layout/icons stay
            readable, but a hand is already sorted into a predictable
            order - it doesn't need to be nearly as large to read, so
            shrink it further to reclaim vertical space in the
            permanently-visible mobile hand panel. */
-        .hand-slot .card {
-            --w: 26px;
-            --h: 36px;
+        .hand-slot .card, .hand-slot .card-slot {
+            --w: calc(var(--cell) * 0.65);
+            --h: calc(var(--w) * 1.4);
             width: var(--w);
             height: var(--h);
         }
-        .hand-slot .card-slot {
-            width: 26px;
-            height: 36px;
-        }
-        .hand-slot .simple-label span:first-child { font-size: 13px; }
-        .hand-slot .simple-label span:last-child { font-size: 15px; }
 
         .mobile-hand-tabs {
             display: flex;
@@ -1093,8 +1116,6 @@
             padding: 8px 12px 10px;
             transform: translateY(110%);
             transition: transform 0.25s ease-out;
-            max-height: 200px;
-            overflow-y: auto;
             z-index: 400;
         }
         .hand-slot.open { transform: translateY(0); }

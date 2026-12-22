@@ -30,6 +30,8 @@
         return Object.assign({ player_id: PLAYER_ID, name: getPlayerName() }, data || {});
     }
 
+    const FLASH_TIMEOUT_MS = 5000;
+
     const socket = io();
     // lastAction remembers the most recent requireNameThen() call so that,
     // *if* the server comes back asking for a name, we know what to retry
@@ -147,9 +149,39 @@
             socket.emit(action.event, withIdentity(action.data));
         }
     });
-    socket.on("error_message", (payload) => {
+
+    // Dismissable message above the page content. Clears itself after
+    // FLASH_TIMEOUT_MS unless sticky.
+    let flashTimer = null;
+    function clearFlash() {
+        clearTimeout(flashTimer);
         const el = document.getElementById("flash-container");
-        if (el) el.innerHTML = "<div class=\"flash\">" + payload.message + "</div>";
+        if (el) el.replaceChildren();
+    }
+    function showFlash(message, sticky) {
+        clearFlash();
+        const el = document.getElementById("flash-container");
+        if (!el) return;
+        const flash = document.createElement("div");
+        flash.className = "flash";
+        flash.setAttribute("role", "status");
+        const text = document.createElement("span");
+        text.textContent = message;
+        const close = document.createElement("button");
+        close.type = "button";
+        close.className = "flash-close";
+        close.setAttribute("aria-label", "Dismiss");
+        close.textContent = "\u00d7";
+        close.onclick = clearFlash;
+        flash.append(text, close);
+        el.append(flash);
+        if (!sticky) flashTimer = setTimeout(clearFlash, FLASH_TIMEOUT_MS);
+    }
+    // True from joining until the board arrives. An error in that window
+    // (e.g. the game no longer exists) explains the missing board, so it stays.
+    let awaitingState = false;
+    socket.on("error_message", (payload) => {
+        showFlash(payload.message, awaitingState);
     });
 
     // Shared by any page with a #game-state div - currently room.html.jinja2
@@ -192,8 +224,7 @@
     let firstJoin = true;
     socket.on("connect", () => {
         // Clear any "Connection lost" flash left over from a prior drop.
-        const flash = document.getElementById("flash-container");
-        if (flash) flash.innerHTML = "";
+        clearFlash();
         // Solo games (see app.py's module docstring) never need a name to
         // auto-seat you - only multiplayer rooms do, and only when there's
         // actually a vacant seat to claim - so it's fine to always route
@@ -202,6 +233,7 @@
         if (ROOM_KEY || REVIEW_ENTRY_ID) {
             const extra = firstJoin ? { start: true } : {};
             firstJoin = false;
+            awaitingState = true;
             requireNameThen("join", Object.assign(targetFields(), extra));
         }
         // The seed only applies to the first join; drop it (and scrub it from
@@ -296,6 +328,10 @@
     socket.on("state", (payload) => {
         const el = document.getElementById("game-state");
         if (el) el.innerHTML = payload.html;
+        if (awaitingState) {
+            awaitingState = false;
+            clearFlash();
+        }
         applyActiveHand();
         applyAnalysisTimer();
         suppressBoardHover();
@@ -316,9 +352,10 @@
             badge.hidden = true;
         }
     }
-    socket.on("disconnect", () => {
-        const el = document.getElementById("flash-container");
-        if (el) el.innerHTML = "<div class=\"flash\">Connection lost, trying to reconnect...</div>";
+    socket.on("disconnect", (reason) => {
+        showFlash("Connection lost, trying to reconnect...", true);
+        // Socket.IO retries every other kind of drop by itself.
+        if (reason === "io server disconnect") socket.connect();
     });
     function openGameOverModal() {
         const el = document.getElementById("game-over-modal");
