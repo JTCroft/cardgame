@@ -9,6 +9,10 @@
 //! one int - so negamax alpha-beta and Star1 windows are sound under
 //! any move ordering.
 
+mod bounded;
+mod deepen;
+mod refine;
+
 use pyo3::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -1643,6 +1647,8 @@ struct HCtx {
     nodes: u64,
     aborted: bool,
     tt: HashMap<TTKey, TTEntry>,
+    live: Option<deepen::Live>, // value positions by expected result, not points
+    estimated: bool, // the subtree just searched used a leaf estimate or a sample
 }
 
 impl HCtx {
@@ -1662,6 +1668,9 @@ impl HCtx {
     #[inline]
     fn terminal(&self, mi: u32, mk: u8, oi: u32, ok: u8) -> f64 {
         let diff = (score(mi, mk) - score(oi, ok)) as f64;
+        if self.live.is_some() {
+            return deepen::result(diff);
+        }
         let b = self.p.value_bound;
         if diff > 0.0 {
             (diff + self.p.win_bonus).min(b)
@@ -1742,6 +1751,9 @@ impl HCtx {
                 * (self.centrality(mi, mk) - self.centrality(oi, ok));
         }
         value += (p.mobility_weight + p.mobility_slope * phase) * n_legal as f64;
+        if let Some(live) = &self.live {
+            return live.estimate(value, (my_base - opp_base) as f64, cards_left);
+        }
         value.min(p.value_bound).max(-p.value_bound)
     }
 
@@ -1824,6 +1836,7 @@ impl HCtx {
         depth: i64, mut alpha: f64, beta: f64,
     ) -> f64 {
         self.tick();
+        self.estimated = false;
         if self.aborted {
             return 0.0;
         }
@@ -1841,10 +1854,12 @@ impl HCtx {
             if td >= depth
                 && (flag == 0 || (flag == 1 && val >= beta) || (flag == -1 && val <= alpha))
             {
+                self.estimated = td < deepen::FINISHED;
                 return val;
             }
         }
         if depth == 0 {
+            self.estimated = true;
             return self.eval_leaf(mi, mk, oi, ok, rows, nu, n);
         }
         let mut markers = self.ordered(cell, rows, cols, mi, mk, oi, ok, nu);
@@ -1859,9 +1874,11 @@ impl HCtx {
         let alpha0 = alpha;
         let mut best = -self.p.value_bound;
         let mut best_marker = 36usize;
+        let mut estimated = false;
         for (target, fd) in markers {
             let value =
                 self.child_value(target, fd, rows, cols, mi, mk, oi, ok, nu, depth, alpha, beta);
+            estimated |= self.estimated;
             if self.aborted {
                 return 0.0;
             }
@@ -1876,6 +1893,9 @@ impl HCtx {
                 }
             }
         }
+        self.estimated = estimated;
+        // Played out to the end: as good at any depth
+        let depth = if self.live.is_some() && !estimated { deepen::FINISHED } else { depth };
         let store = match self.tt.get(&key) {
             None => true,
             Some(&(td, _, _, _)) => td <= depth,
@@ -1888,6 +1908,9 @@ impl HCtx {
             } else {
                 0
             };
+            if self.live.is_some() && self.tt.len() >= deepen::MAX_POSITIONS {
+                deepen::trim(&mut self.tt);
+            }
             self.tt.insert(key, (depth, flag, best, best_marker));
         }
         best
@@ -1906,6 +1929,7 @@ impl HCtx {
         let n = indices.len();
         let nf = n as f64;
         let mut total = 0.0f64;
+        let mut estimated = n < nu;
         for (k, &idx) in indices.iter().enumerate() {
             let spread = (n - k - 1) as f64 * bound;
             let lo = (nf * alpha - total - spread).max(-bound);
@@ -1926,6 +1950,8 @@ impl HCtx {
                 return 0.0;
             }
             total -= child;
+            estimated |= self.estimated;
+            self.estimated = estimated;
             let upper = (total + spread) / nf;
             if upper <= alpha {
                 return upper;
@@ -1972,6 +1998,8 @@ fn new_hctx(cells: Vec<i64>, unknowns: Vec<i64>, params: &[f64], budget: Option<
             nodes: 0,
             aborted: false,
             tt: HashMap::new(),
+            live: None,
+            estimated: false,
         },
         nu,
     ))
@@ -2130,6 +2158,12 @@ fn heuristic_placement(
 #[pymodule]
 fn cardgame_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(solve_root, m)?)?;
+    m.add_function(wrap_pyfunction!(bounded::solve_bounded, m)?)?;
+    m.add_function(wrap_pyfunction!(bounded::replay_orders, m)?)?;
+    m.add_function(wrap_pyfunction!(refine::solve_refine, m)?)?;
+    m.add_class::<refine::BoundSearch>()?;
+    m.add_class::<deepen::DeepSearch>()?;
+    m.add_function(wrap_pyfunction!(deepen::leaf_value, m)?)?;
     m.add_function(wrap_pyfunction!(analyse_move, m)?)?;
     m.add_class::<MoveAnalyzer>()?;
     m.add_class::<SolveLimit>()?;

@@ -201,6 +201,64 @@ A native solve can be given a `deadline`, or a `SolveLimit`
 (`cardgame.solver_native`): a deadline that can be moved while the solve is
 running, with an optional cap on its memory.
 
+### Live analysis
+
+`cardgame.live.LiveSearch` follows a position for as long as you like, for a
+display that updates while it thinks. It's an iterator: each item says what is
+known so far about every legal move, starting within a few hundredths of a
+second, and the last one proves the best move if the search gets that far.
+
+```python
+from cardgame.live import LiveSearch
+search = LiveSearch(game, interval=0.25)  # seconds between updates
+for analysis in search:
+    print("best so far:", analysis.best, "expected line:", analysis.line)
+    for marker, move in analysis.ranked:  # best first, ruled out last
+        print(marker, f"{move.value:.3f} ({move.low:.3f} to {move.high:.3f})",
+              "ruled out" if move.ruled_out else "")
+
+# stop whenever you like: nothing runs between iterations, and calling
+# next(search) carries on from there. After a move is played, keep what's proven:
+search = search.later(next_game)
+```
+
+Results are for the player to move: 1 a certain win, 0.5 a draw, 0 a certain
+loss. For each move:
+
+| | |
+| --- | --- |
+| `value` | best estimate of the expected result, always within the proven range |
+| `low`, `high` | proven range, which only ever narrows |
+| `exact` | the range has closed on a single value |
+| `ruled_out` | proven worse than another move |
+
+`analysis.done` means `best` is proven; until then it's only likely. A move ruled
+out early may never get an exact value.
+
+Two searches run side by side, a thread each, and can be used alone:
+
+- `DeepeningSearch` is the bot's search with each position valued by expected
+  result instead of points, looking one move further each time. Its estimates
+  average the last two depths, as they sway with whose turn the search stops on.
+- `BoundSearch` proves ranges. Every position in the tree keeps its own, and a
+  face-down card's possibilities take turns narrowing theirs, so a move can be
+  dropped before they have all been searched. Your moves are worked on one at a
+  time, in the order they look best.
+
+On 80 bot-played positions with 13 to 17 cards left, a best move was on top in 94%
+of them within 0.35s, with its value estimated to within 0.04 on average, and 75
+were proven within 6s. With 20 or more cards left the ranges can stay at 0 to 1
+for minutes. The estimates there haven't been checked against exact values, as
+none are available.
+
+It needs the native core, rebuilt if yours is older
+(`uv pip install --reinstall-package cardgame-native ./native`), and up to about
+1GB of memory. After changing either search, check it against the exact solver:
+
+```bash
+python -m cardgame.validation.live --games 200 --jobs 4
+```
+
 ### Bot development and strength testing
 
 The computer opponent (`cardgame.ai`) is an `AlphaBetaBot`: iterative-deepening
