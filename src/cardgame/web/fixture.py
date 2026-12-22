@@ -24,6 +24,7 @@ import argparse
 import os
 import pickle
 import random
+import threading
 import time
 
 from ..ai import choose_move, choose_placement
@@ -238,6 +239,7 @@ def _entry_from(game, code, p1_name, p2_name, analysis, values):
             "history_index": {},
             "sids": {},
             "values": values,
+            "values_lock": threading.Lock(),
             "analysis": analysis,
             "analysis_inflight": set(),
             "analysis_calc_started": {},

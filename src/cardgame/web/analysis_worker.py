@@ -9,6 +9,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 from ..analysis import AnalysisAborted, analyse_moves_by_deadline
 from ..analysis_native import FINAL, NATIVE_AVAILABLE, iter_move_analyses
@@ -115,6 +116,17 @@ class _SolveSlots:
 _slots = _SolveSlots(_SOLVE_SLOTS)
 
 
+@contextmanager
+def _ondemand_slot(entry, index):
+    """Wait for, then hold, a solve slot for a "Calculate" request."""
+    while not _slots.try_acquire((id(entry), index), long=True, finished=True):
+        time.sleep(_SLOT_POLL_SECONDS)
+    try:
+        yield
+    finally:
+        _slots.release(long=True)
+
+
 def _in_app_context(fn):
     """Run fn inside the Flask app context (needed for render_template on a
     background thread). No-op if the app hasn't been constructed."""
@@ -183,9 +195,45 @@ def _broadcaster(entry, index):
     return broadcast
 
 
+def _next_unvalued(values, index, total):
+    """The latest move from `index` on that the report has no value for, or
+    None. `total` is the final position, where no move is played."""
+    for i in range(total, index - 1, -1):
+        if i not in values or (i < total and "played" not in values[i]):
+            return i
+    return None
+
+
+def _extend_report(entry, index, limit):
+    """Value every move from `index` on that the report is missing, latest
+    first as each builds on the next, updating the page after each. Stops if
+    `limit` trips."""
+    game, values = entry["game"], entry["values"]
+    total = len(game.moves)
+    while _next_unvalued(values, index, total) is not None:
+        # One request at a time, so two never solve the same position.
+        with entry["values_lock"]:
+            i = _next_unvalued(values, index, total)
+            if i is None:
+                return
+            with _ondemand_slot(entry, index):
+                record = value_of_position(game.undo(total - i), limit=limit)
+                if record is None:
+                    return
+                if i < total:
+                    record["played"] = played_move_value(
+                        game, i, values, exact=record.pop("exact"), limit=limit
+                    )
+                    if record["played"] is None:
+                        return
+            values[i] = record
+        _in_app_context(lambda: broadcast_review_state(entry))
+
+
 def start_ondemand_analysis(entry, index):
     """Analyse one position of a finished game that the automatic worker gave
-    up on, in the background with the longer _ONDEMAND_ANALYSIS_DEADLINE.
+    up on, in the background with the longer _ONDEMAND_ANALYSIS_DEADLINE. The
+    report is extended back to it first, being much the cheaper part.
     Returns False if it's out of range, already done or already running."""
     game = entry["game"]
     total = len(game.moves)
@@ -200,18 +248,17 @@ def start_ondemand_analysis(entry, index):
         calc_started[index] = time.monotonic()
 
     def run():
-        while not _slots.try_acquire((id(entry), index), long=True, finished=True):
-            time.sleep(_SLOT_POLL_SECONDS)
+        limit = SolveLimit(
+            time.monotonic() + _ONDEMAND_ANALYSIS_DEADLINE, _SOLVE_CACHE_CAP
+        )
         try:
-            _stream_analysis(
-                cache, finished_rooms_lock, game.undo(total - index), index,
-                SolveLimit(
-                    time.monotonic() + _ONDEMAND_ANALYSIS_DEADLINE, _SOLVE_CACHE_CAP
-                ),
-                _broadcaster(entry, index),
-            )
+            _extend_report(entry, index, limit)
+            with _ondemand_slot(entry, index):
+                _stream_analysis(
+                    cache, finished_rooms_lock, game.undo(total - index), index,
+                    limit, _broadcaster(entry, index),
+                )
         finally:
-            _slots.release(long=True)
             with finished_rooms_lock:
                 inflight.discard(index)
                 calc_started.pop(index, None)
@@ -295,6 +342,7 @@ class ReviewJobs:
                 if probe:
                     limit.set(time.monotonic())
             entry["values"] = self.values
+            entry["values_lock"] = threading.Lock()
             entry["analysis"] = self.analysis
             entry["analysis_inflight"] = self.inflight
             entry["analysis_calc_started"] = {}

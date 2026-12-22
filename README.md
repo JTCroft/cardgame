@@ -340,7 +340,8 @@ By default this serves on `http://127.0.0.1:5000`.
   rather than its room, so a rematch doesn't interrupt it. Every game shares
   one server-wide limit on solves (`CARDGAME_REVIEW_SOLVES` below), finished
   games going first.
-  Positions it didn't reach offer a "Calculate" button instead.
+  Positions it didn't reach offer a "Calculate" button instead, which also
+  extends the report back to that move.
 
 Useful environment variables:
 
