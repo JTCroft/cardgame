@@ -1119,6 +1119,15 @@
             z-index: 400;
         }
         .hand-slot.open { transform: translateY(0); }
+        /* Swap/Leave/Kick sit in the panel's corner, out of flow, so they
+           don't make it taller and push it over the board. */
+        .hand-slot .seat-header {
+            position: absolute;
+            top: 8px;
+            right: 12px;
+            margin: 0;
+            z-index: 1;
+        }
     }
 
     /* --- Home page --- */
