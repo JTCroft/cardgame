@@ -1494,7 +1494,9 @@
     .how-to-play h2 { margin-top: 1.7em; }
     .how-to-play p { line-height: 1.6; }
     .how-to-play button { margin: 4px 6px 4px 0; }
-    .htp-diagram { margin: 18px 0; overflow-x: auto; }
+    /* overflow-x also clips vertically, so the padding leaves room for the
+       outlines on edge cards. */
+    .htp-diagram { margin: 14px 0; padding: 4px; overflow-x: auto; }
     .htp-diagram figcaption {
         margin: 8px auto 0;
         font-size: 0.9em;
@@ -1502,9 +1504,8 @@
         max-width: 400px;
         text-align: center;
     }
-    /* Centre the board so the outline on the left-edge cards has room and
-       isn't clipped by the figure's overflow. auto margins collapse to 0
-       when it can't fit (narrow screens), leaving it scrollable. */
+    /* Centred; auto margins collapse to 0 when it can't fit (narrow
+       screens), leaving it scrollable. */
     .htp-diagram .diagram-board {
         display: grid;
         grid-template-columns: repeat(6, 40px);
