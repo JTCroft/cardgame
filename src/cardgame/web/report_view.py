@@ -9,7 +9,7 @@ import math
 
 from ..report import NOTABLE_TAGS, RESULT_FLIP_PCT, build_report
 
-__all__ = ("game_report_context",)
+__all__ = ("game_report_context", "position_label")
 
 
 # Swing-chart geometry, in the SVG's own user units. The width matches the
@@ -20,7 +20,7 @@ _CHART_PAD_LEFT = 28
 _CHART_PAD_RIGHT = 10
 _CHART_PAD_TOP = 6
 _CHART_PAD_BOTTOM = 22
-# Every Nth move gets a number under the axis (the first and last always do).
+# Every Nth position gets a number under the axis (the first and last always do).
 _LABEL_EVERY = 5
 _BAR_FILL = 0.62  # share of each slot the bar itself takes
 # Smallest half-height the value axis ever covers, so a quiet game doesn't
@@ -37,6 +37,12 @@ _BADGES = {
     "lucky": ("Lucky", "luck"),
     "unlucky": ("Unlucky", "luck"),
 }
+
+
+def position_label(index):
+    """A position's name in the review: the number of moves played to reach it,
+    so position 1 is the board after the first move."""
+    return f"Position {index}" if index else "Start"
 
 
 def _player_card(report, seat, name):
@@ -67,7 +73,6 @@ def _chart(report, game, history_index):
     points = [
         {
             "index": record["index"],
-            "move_number": record["move_number"],
             "seat": record["seat"],
             "value": record["value_before"],
             "final": False,
@@ -77,7 +82,6 @@ def _chart(report, game, history_index):
     points.append(
         {
             "index": report["total"],
-            "move_number": report["total"],
             "seat": None,
             "value": report["final_diff"],
             "final": True,
@@ -99,7 +103,7 @@ def _chart(report, game, history_index):
         labelled = (
             point["final"]
             or position in (0, last)
-            or point["move_number"] % _LABEL_EVERY == 0
+            or point["index"] % _LABEL_EVERY == 0
         )
         point.update(
             {
@@ -112,8 +116,9 @@ def _chart(report, game, history_index):
                 "slot_width": slot,
                 "leader": 1 if value > 0 else (2 if value < 0 else 0),
                 "current": point["index"] == history_index,
+                "name": "Final score" if point["final"] else position_label(point["index"]),
                 "label": (
-                    "final" if point["final"] else str(point["move_number"])
+                    "final" if point["final"] else str(point["index"] or "start")
                 ) if labelled else None,
             }
         )
@@ -132,7 +137,8 @@ def _chart(report, game, history_index):
 
 
 def _move_rows(report, game, p1_name, p2_name, analysis):
-    """One row per move of the game, oldest first. Moves not valued yet carry
+    """One row per move of the game, oldest first, numbered by the position it
+    was played from (the one the row opens). Moves not valued yet carry
     just the card taken; valued ones add what they cost and any badge."""
     records = {record["index"]: record for record in report["moves"]} if report else {}
     total = len(game.moves)
@@ -143,7 +149,7 @@ def _move_rows(report, game, p1_name, p2_name, analysis):
         card = game.undo(total - index).board[marker[0]][marker[1]]
         row = {
             "index": index,
-            "move_number": index + 1,
+            "position": index or "Start",
             "player_name": p1_name if seat == 1 else p2_name,
             "marker": marker,
             "card": card,
@@ -158,8 +164,9 @@ def _move_rows(report, game, p1_name, p2_name, analysis):
 
 
 def _verdict(record, game, compared=None):
-    """What a valued move's row says: its badge, the points beside it, and the
-    better move when it was a clear error. `compared` is the position's
+    """What a valued move's row says: its badge, what the choice of move cost,
+    the luck of the card it turned over (None if face-up), and the better move
+    when it was a clear error. `compared` is the position's
     comparison-table entry: once finished, the row quotes its cost and best
     move, since the table breaks ties differently (see cardgame.valuation) and
     the two are shown together."""
@@ -177,29 +184,31 @@ def _verdict(record, game, compared=None):
     position = game.undo(len(game.moves) - record["index"])
     best_card = position.board[best_marker[0]][best_marker[1]]
     error = badge in ("blunder", "missed_critical", "mistake")
-    # Every valued row says something: points, or a tick for the best move.
-    if badge in ("lucky", "unlucky"):
-        points = record["luck"]
-    else:
-        points = None if played_best else -cost
+    luck = round(record["luck"], 2) if record["card"].facedown else None
     return {
         "badge": label,
         "colour": colour,
         "best": played_best,
-        "points": points,
+        "points": None if played_best else -cost,
+        "luck": luck,
         "better": {
             "marker": best_marker,
             "card": best_card,
             "revealed": _revealed(game, best_marker, best_card),
         } if error and not played_best else None,
-        "hint": _hint(badge, record, cost, played_best),
+        "hint": _hint(badge, record, cost, played_best, luck),
     }
 
 
-def _hint(badge, record, cost, played_best):
-    """The hover text explaining a row's badge or points."""
-    if badge in ("lucky", "unlucky"):
-        return f"The card turned over was {abs(record['luck']):.2f} pts {'better' if badge == 'lucky' else 'worse'} than average for this player"
+def _hint(badge, record, cost, played_best, luck):
+    """The hover text explaining a row: the choice of move, then the luck."""
+    choice = _choice_hint(badge, record, cost, played_best)
+    if not luck:
+        return choice
+    return f"{choice}. The card turned over was {abs(luck):.2f} pts {'better' if luck > 0 else 'worse'} than average for this player"
+
+
+def _choice_hint(badge, record, cost, played_best):
     if badge == "critical_found":
         return f"The only move that held the position: every alternative was at least {record['critical_gap']:.2f} pts worse"
     if played_best:
@@ -218,8 +227,9 @@ def _account(account, p1_name, p2_name):
     figures shown add up exactly."""
     if account is None:
         return None
+    start = account["start_index"]
     lines = [
-        (f"Evaluation before move {account['start_index'] + 1}", account["start_value"]),
+        (f"Evaluation at {f'position {start}' if start else 'the start'}", account["start_value"]),
         ("Lucky face-down cards", account["lucky_p1"]),
         ("Unlucky face-down cards", account["unlucky_p1"]),
         (f"{p1_name}'s non-optimal moves", -account["p1_loss"]),
@@ -266,7 +276,7 @@ def game_report_context(values, game, p1_name, p2_name, history_index, analysis=
         "account": _account(report["account"], p1_display, p2_display),
         "analysed": report["analysed"],
         "total": report["total"],
-        "first_move_number": report["first_index"] + 1,
+        "first_position": report["first_index"],
         "partial": report["analysed"] < report["total"],
         "history_index": history_index,
     }

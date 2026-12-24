@@ -3,7 +3,7 @@
 
 {# The review of a finished game (/review/<game id>): the board on the left,
    and the game report plus the analysis of whichever position is showing in
-   a sidebar on the right. On a phone the sidebar is a strip of move numbers
+   a sidebar on the right. On a phone the sidebar is a strip of position numbers
    that opens over the board (see toggleReviewPanel). Read-only - the room this
    game was played in may have dealt a rematch since. #}
 <div class="review-layout">
@@ -30,7 +30,7 @@
                much of the game the exact analysis actually covers. #}
             <p class="report-coverage">
                 {%- if game_report.partial -%}
-                    Last {{ game_report.analysed }} of {{ game_report.total }} moves solved exactly, from move {{ game_report.first_move_number }}
+                    Last {{ game_report.analysed }} of {{ game_report.total }} moves solved exactly, from position {{ game_report.first_position }}
                 {%- else -%}
                     All {{ game_report.total }} moves solved exactly
                 {%- endif -%}
@@ -84,7 +84,7 @@
                     <rect class="report-bar-hit{% if point.current %} report-bar-hit-current{% endif %}" x="{{ "%.2f"|format(point.slot_x) }}" y="{{ game_report.chart.plot_top }}"
                           width="{{ "%.2f"|format(point.slot_width) }}" height="{{ game_report.chart.plot_bottom - game_report.chart.plot_top }}"
                           onclick="historyGoto({{ point.index }})">
-                        <title>{% if point.final %}Final score{% else %}Before move {{ point.move_number }}{% endif %}: {{ "%+.2f"|format(point.value) }} ({{ game_report.p1_name }} &minus; {{ game_report.p2_name }})</title>
+                        <title>{{ point.name }}: {{ "%+.2f"|format(point.value) }} ({{ game_report.p1_name }} &minus; {{ game_report.p2_name }})</title>
                     </rect>
                     {% endfor %}
                 </svg>
@@ -116,10 +116,19 @@
         <p class="analysis-note">No report could be prepared for this game.</p>
         {% endif %}
 
-        {# Every move, whether or not it has been solved. The whole row is the
+        {# Every position with the move played from it, solved or not. The whole row is the
            jump control. #}
         <section class="game-report move-list">
-            <h4 class="report-subhead">Moves</h4>
+            <h4 class="report-subhead">Positions and the moves played from them</h4>
+            <div class="report-move-head">
+                <span></span>
+                <span class="move-player">Player</span>
+                <span>Played</span>
+                <span>Best</span>
+                <span class="move-points" title="Points the choice of move gave away; a tick for the best move">Move</span>
+                <span class="move-points" title="Points the face-down card turned over was worth to this player, against its average">Luck</span>
+                <span></span>
+            </div>
             <ul class="report-moves">
                 {% for row in game_report.moves %}
                 <li>
@@ -127,11 +136,12 @@
                         class="report-move{% if not row.solved %} report-move-unsolved{% elif row.badge %} report-move-notable accent-{{ row.colour }}{% endif %}{% if row.index == game_report.history_index %} report-move-current{% endif %}"
                         title="{{ row.hint if row.solved else "Not solved" }}"
                         onclick="historyGoto({{ row.index }})">
-                    <span class="move-number">{{ row.move_number }}</span>
+                    <span class="move-number">{{ row.position }}</span>
                     <span class="move-player">{{ row.player_name }}</span>
                     <span class="move-card">{{ card_ref(row.marker, row.card, row.revealed) }}</span>
-                    <span class="move-better">{% if row.better %}best {{ card_ref(row.better.marker, row.better.card, row.better.revealed) }}{% endif %}</span>
+                    <span class="move-better">{% if row.better %}{{ card_ref(row.better.marker, row.better.card, row.better.revealed) }}{% endif %}</span>
                     <span class="move-points">{% if row.solved %}{% if row.points is not none %}{{ "%+.2f"|format(row.points) }}{% elif row.best %}&#10003;{% endif %}{% endif %}</span>
+                    <span class="move-points">{% if row.solved and row.luck is not none %}{{ "%+.2f"|format(row.luck) if row.luck else "0.00" }}{% endif %}</span>
                     <span class="move-badge">{% if row.badge %}<span class="badge tag-{{ row.colour }}">{{ row.badge }}</span>{% endif %}</span>
                 </button>
                 </li>
@@ -157,7 +167,7 @@
         {% if move_analysis %}
         <div class="move-analysis">
             {% if move_analysis.calculable %}
-                <h3>Move {{ move_analysis.move_number }} <span class="analysis-sub">{{ move_analysis.mover_name }} to move</span></h3>
+                <h3>{{ move_analysis.position }} <span class="analysis-sub">{{ move_analysis.mover_name }} to move</span></h3>
                 <p class="analysis-note">This position was too deep for the automatic post-game analysis to reach.</p>
                 <button type="button" onclick="calculateMove({{ move_analysis.history_index }})">Calculate</button>
             {% elif move_analysis.pending %}
@@ -165,7 +175,7 @@
                     Move comparison for this position is still being computed{% if move_analysis.started_ago is not none %} (<span class="analysis-timer" data-started-ago="{{ move_analysis.started_ago }}">{{ "%.0f"|format(move_analysis.started_ago) }}s</span> so far){% endif %}&hellip;
                 </p>
             {% else %}
-                <h3>Move {{ move_analysis.move_number }} <span class="analysis-sub">{{ move_analysis.mover_name }} to move &mdash; every legal move compared</span></h3>
+                <h3>{{ move_analysis.position }} <span class="analysis-sub">{{ move_analysis.mover_name }} to move &mdash; every legal move compared</span></h3>
                 {% if move_analysis.streaming %}
                 <p class="analysis-note">
                     Solving each move&hellip; ({{ move_analysis.done_count }}/{{ move_analysis.total_count }} done)

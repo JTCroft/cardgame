@@ -13,7 +13,7 @@ from flask import render_template
 from ..game import Game
 from .analysis_policy import analysis_feasible, grace_period_over
 from .extensions import socketio
-from .report_view import game_report_context
+from .report_view import game_report_context, position_label
 from .rooms import (
     encode_game_state,
     find_finished_room_entry,
@@ -115,7 +115,7 @@ def _move_analysis_context(cache, full_game, display_game, history_index, p1_nam
             return {
                 "pending": True,
                 "mover_name": mover_name,
-                "move_number": history_index + 1,
+                "position": position_label(history_index),
                 "started_ago": started_ago,
             }
         # A feasible position the worker hasn't reached is "coming soon", but
@@ -125,14 +125,14 @@ def _move_analysis_context(cache, full_game, display_game, history_index, p1_nam
             return {
                 "pending": True,
                 "mover_name": mover_name,
-                "move_number": history_index + 1,
+                "position": position_label(history_index),
                 "started_ago": None,
             }
         if grace_period_over:
             return {
                 "calculable": True,
                 "mover_name": mover_name,
-                "move_number": history_index + 1,
+                "position": position_label(history_index),
                 "history_index": history_index,
             }
         return None
@@ -220,7 +220,7 @@ def _move_analysis_context(cache, full_game, display_game, history_index, p1_nam
         "done_count": done_count,
         "total_count": total_count,
         "mover_name": mover_name,
-        "move_number": history_index + 1,
+        "position": position_label(history_index),
         "opponent_name": opponent_name,
         "p1_name": p1_display,
         "p2_name": p2_display,

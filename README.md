@@ -302,7 +302,8 @@ By default this serves on `http://127.0.0.1:5000`.
   result) they found, and how the face-down reveals treated them. Under that,
   a swing chart - one bar per analysed position, showing what it was worth on
   a fixed Player 1 - Player 2 axis - and every move of the game, one line
-  each, with the points it gave away and a badge on the turning points
+  each, with the points it gave away (a tick for the best move), the luck of
+  any face-down card it turned over, and a badge on the turning points
   (blunder, mistake, only move found or missed, lucky or unlucky reveal).
   Moves too deep to solve are listed greyed out; clicking any bar or move
   steps the board there.

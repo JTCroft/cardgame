@@ -579,9 +579,9 @@
         margin: 0 calc(-1 * var(--review-pad)); /* rows run edge to edge */
         padding: 0;
     }
-    .report-move {
+    .report-move, .report-move-head {
         display: grid;
-        grid-template-columns: 1.5em 4.2em 5.8em minmax(0, 1fr) 2.8em 4.8em;
+        grid-template-columns: 2.6em 4.2em 5.6em minmax(0, 1fr) 2.8em 2.8em 4.8em;
         align-items: baseline;
         gap: 6px;
         width: 100%;
@@ -597,6 +597,12 @@
         border-left: 3px solid transparent;
         border-radius: 0;
         cursor: pointer;
+    }
+    .report-move-head {
+        width: auto;
+        margin: 0 calc(-1 * var(--review-pad));
+        color: #aaa;
+        cursor: default;
     }
     .report-moves li:nth-child(odd) .report-move { background: #2e2e2e; }
     .report-move:hover { background: #3d3d3d; }
@@ -1235,7 +1241,7 @@
             padding-top: 10px;
             overflow: visible;
         }
-        /* The review sidebar becomes a strip of move numbers between the nav
+        /* The review sidebar becomes a strip of position numbers between the nav
            and the hand; body.review-open widens it into the full report over
            the board. */
         .page:has(#game-state .review-layout) {
@@ -1282,6 +1288,7 @@
         body:not(.review-open) .review-scroll > :not(.move-list),
         body:not(.review-open) .review-sidebar-head > :not(.review-toggle),
         body:not(.review-open) .move-list > .report-subhead,
+        body:not(.review-open) .report-move-head,
         body:not(.review-open) .report-move > :not(:first-child) { display: none; }
         body:not(.review-open) .move-list { margin: 0; }
         body:not(.review-open) .report-move {
@@ -1300,11 +1307,13 @@
             width: auto;
         }
         /* Turns alternate, so the player column is the one to lose. */
-        body.review-open .report-move:not(.report-move-final) {
-            grid-template-columns: 1.5em 5.6em minmax(0, 1fr) 2.8em 4.8em;
+        body.review-open .report-move:not(.report-move-final),
+        body.review-open .report-move-head {
+            grid-template-columns: 2.5em 5.5em minmax(0, 1fr) 2.7em 2.7em 4.8em;
+            gap: 3px;
             padding-block: 7px;
         }
-        body.review-open .report-move .move-player { display: none; }
+        body.review-open .move-list .move-player { display: none; }
         .card {
             --w: var(--cell, 40px);
             --h: calc(var(--w) * 1.4);

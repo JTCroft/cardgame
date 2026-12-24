@@ -268,7 +268,7 @@
     function historyGoto(index) {
         socket.emit("history_goto", withTarget({ index: index }));
     }
-    // On a phone the review sidebar is a strip of move numbers beside the
+    // On a phone the review sidebar is a strip of position numbers beside the
     // board; its toggle (hidden on desktop) opens the full report over it.
     function applyReviewPanel() {
         const toggle = document.getElementById("review-toggle");

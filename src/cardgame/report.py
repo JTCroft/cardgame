@@ -144,7 +144,6 @@ def _played_move_record(game, values, index, total):
     best_marker = entry["best"]
     record = {
         "index": index,
-        "move_number": index + 1,
         "seat": seat,
         "marker": played_marker,
         "card": position.board[played_marker[0]][played_marker[1]],
