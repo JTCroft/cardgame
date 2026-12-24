@@ -107,7 +107,7 @@ One-time setup, after `terraform apply` has created the role:
 ## Idle auto-stop
 
 The instance stops itself once nobody has been connected (game or review
-page) for `idle_stop_minutes` (default 30; 0 disables). A systemd timer
+page) for `idle_stop_minutes` (default 120; 0 disables). A systemd timer
 checks `/status` every 5 minutes; an unreachable app also counts as idle.
 Logs: `journalctl -t cardgame-idle-stop`.
 

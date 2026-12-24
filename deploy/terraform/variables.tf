@@ -71,5 +71,5 @@ variable "github_actions_branch" {
 variable "idle_stop_minutes" {
   description = "Stop the instance after this many minutes with no connected players. 0 disables."
   type        = number
-  default     = 30
+  default     = 120
 }
