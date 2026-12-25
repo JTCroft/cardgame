@@ -268,6 +268,7 @@
         border-top: 1px solid #4a4a4a;
         padding: 10px var(--review-pad);
     }
+    .move-analysis-empty { display: none; } /* phone only */
     .move-analysis h3 {
         margin: 4px 0 6px;
         font-size: 1.05em;
@@ -1227,23 +1228,28 @@
             height: calc(var(--cell) * 7.5 + 2px);
             background-size: calc(var(--cell) * 1.1) calc(var(--cell) * 1.5);
         }
-        /* First in the opened report: it's about the move just picked. */
-        .move-analysis {
-            order: 1;
+        /* The opened review's two tabs, filling the hands' place. */
+        .review-summary, .move-analysis {
+            display: block;
+            position: fixed;
+            left: 0;
+            right: 0;
+            bottom: 40px; /* tucked under the tabs */
+            height: calc(var(--hand-h) + 6px);
             max-height: none;
-            border-top: none;
-            border-bottom: 1px solid #4a4a4a;
-            font-size: 0.95em;
+            box-sizing: border-box;
+            padding: 10px var(--review-pad);
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            background: #2b2b2b;
+            border-top: 1px solid #666;
         }
-        .review-scroll {
-            order: 2;
-            flex: none;
-            padding-top: 10px;
-            overflow: visible;
-        }
+        .move-analysis { font-size: 0.95em; }
+        .review-sidebar[data-tab="summary"] .move-analysis,
+        .review-sidebar[data-tab="move"] .review-summary { display: none; }
         /* The review sidebar becomes a strip of position numbers between the nav
-           and the hand; body.review-open widens it into the full report over
-           the board. */
+           and the hand; body.review-open widens it into the full move
+           table over the board, swapping the hands and their tabs for its own. */
         .page:has(#game-state .review-layout) {
             --strip-w: 44px;
             --beside-board: calc(var(--strip-w) + 24px);
@@ -1254,16 +1260,11 @@
             bottom: calc(var(--hand-h) + 46px);
             --review-pad: 12px;
             width: var(--strip-w);
-            overflow-y: auto;
             z-index: 300;
         }
         .review-sidebar-head {
-            position: sticky;
-            top: 0;
-            z-index: 1;
             align-items: center;
             padding: 0;
-            background: #262626;
             border-bottom: 1px solid #454545;
         }
         .review-toggle {
@@ -1277,23 +1278,35 @@
             font-size: 1.5em;
             line-height: 1;
         }
-        .report-move { scroll-margin-top: 41px; }
         body.review-open .review-sidebar {
             width: min(100%, var(--review-w));
         }
+        body.review-open .hand-slot,
+        body.review-open .mobile-hand-tabs:not(.review-tabs),
+        body:not(.review-open) .review-tabs { display: none; }
+        /* One height for the strip and the open table (see toggleReviewPanel). */
+        .report-move { height: 36px; scroll-margin-top: 24px; }
+        .report-move-head {
+            position: sticky;
+            top: 0;
+            height: 24px;
+            background: #262626;
+        }
+        body:not(.review-open) .report-move-head { margin: 0; }
+        .report-move-final { align-items: center; }
+        .analysis-table th, .analysis-table td { padding-right: 5px; }
         body.review-open .review-sidebar-head { padding-left: var(--review-pad); }
+        .move-list > .report-subhead { display: none; }
+        .move-list { margin: 0; }
         body:not(.review-open) .review-scroll { padding: 0; }
         body:not(.review-open) .report-moves { margin: 0; }
         body:not(.review-open) .move-analysis,
         body:not(.review-open) .review-scroll > :not(.move-list),
         body:not(.review-open) .review-sidebar-head > :not(.review-toggle),
-        body:not(.review-open) .move-list > .report-subhead,
-        body:not(.review-open) .report-move-head,
+        body:not(.review-open) .report-move-head > *,
         body:not(.review-open) .report-move > :not(:first-child) { display: none; }
-        body:not(.review-open) .move-list { margin: 0; }
         body:not(.review-open) .report-move {
             display: block;
-            min-height: 36px;
             padding: 0 3px 0 0;
             text-align: center;
         }
@@ -1311,7 +1324,8 @@
         body.review-open .report-move-head {
             grid-template-columns: 2.5em 5.5em minmax(0, 1fr) 2.7em 2.7em 4.8em;
             gap: 3px;
-            padding-block: 7px;
+            align-content: center;
+            padding-block: 0;
         }
         body.review-open .move-list .move-player { display: none; }
         .card {

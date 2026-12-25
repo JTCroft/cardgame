@@ -385,6 +385,7 @@ def _room_review_context(entry, viewer_id):
         "taken_card": display_game.taken_card if display_game.moves else None,
         "history_index": history_index,
         "history_total": total,
+        "position": "Final position" if history_index == total else position_label(history_index),
         "viewing_history": history_index != total,
         "entry_id": entry["id"],
         "back_url": back_url,

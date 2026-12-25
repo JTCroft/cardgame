@@ -4,7 +4,9 @@
 {# The review of a finished game (/review/<game id>): the board on the left,
    and the game report plus the analysis of whichever position is showing in
    a sidebar on the right. On a phone the sidebar is a strip of position numbers
-   that opens over the board (see toggleReviewPanel). Read-only - the room this
+   that opens into the full move table over the board (see toggleReviewPanel),
+   with the report and the position's analysis under tabs in place of the
+   hands. Read-only - the room this
    game was played in may have dealt a rematch since. #}
 <div class="review-layout">
     <div class="review-main">
@@ -21,6 +23,7 @@
 
         {# Scrolls on its own above the pinned comparison panel on desktop. #}
         <div class="review-scroll" id="review-scroll">
+        <div class="review-summary">
         {% if game_report.solved %}
         {# Whole-game verdict, assembled in web/report_view.py from the same per-move
            analyses the comparison table below shows one position of. Every chart bar
@@ -115,6 +118,7 @@
         {% else %}
         <p class="analysis-note">No report could be prepared for this game.</p>
         {% endif %}
+        </div>
 
         {# Every position with the move played from it, solved or not. The whole row is the
            jump control. #}
@@ -262,8 +266,24 @@
                 </div>
             {% endif %}
         </div>
+        {% else %}
+        {# Only the phone's move tab needs something to show here. #}
+        <div class="move-analysis move-analysis-empty">
+            <p class="analysis-note">
+                {%- if history_index == history_total -%}
+                    The game is over at this position. Pick a move above to compare its options.
+                {%- else -%}
+                    No move comparison is available for this position yet.
+                {%- endif -%}
+            </p>
+        </div>
         {% endif %}
     </aside>
 </div>
 
 {{ board.hand_tabs() }}
+{# Takes the hand tabs' place while the phone's sidebar is open. #}
+<div class="mobile-hand-tabs review-tabs">
+    <button type="button" id="review-tab-summary" onclick="selectReviewTab('summary')">Summary</button>
+    <button type="button" id="review-tab-move" onclick="selectReviewTab('move')">{{ position }}</button>
+</div>

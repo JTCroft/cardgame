@@ -269,19 +269,34 @@
         socket.emit("history_goto", withTarget({ index: index }));
     }
     // On a phone the review sidebar is a strip of position numbers beside the
-    // board; its toggle (hidden on desktop) opens the full report over it.
+    // board; its toggle (hidden on desktop) widens it into the full move table,
+    // with the report and the position's analysis under tabs where the hands were.
+    let activeReviewTab = "summary";
     function applyReviewPanel() {
         const toggle = document.getElementById("review-toggle");
         const open = document.body.classList.contains("review-open");
         toggle.textContent = open ? "\u00d7" : "\u2039";
         toggle.setAttribute("aria-expanded", open);
-        toggle.setAttribute("aria-label", open ? "Close report" : "Open report");
+        toggle.setAttribute("aria-label", open ? "Close review" : "Open review");
+        document.getElementById("review-sidebar").dataset.tab = activeReviewTab;
+        for (const tab of ["summary", "move"]) {
+            const button = document.getElementById("review-tab-" + tab);
+            button.classList.toggle("active", tab === activeReviewTab);
+            button.setAttribute("aria-pressed", tab === activeReviewTab);
+        }
     }
-    function toggleReviewPanel() {
-        const open = document.body.classList.toggle("review-open");
+    function selectReviewTab(tab) {
+        activeReviewTab = tab;
         applyReviewPanel();
-        if (open) reviewScroller().scrollTop = 0;
-        else showCurrentMove();
+    }
+    // The strip and the open move table are the same scrolling list with the
+    // same row heights, so rows stay level as it opens and closes.
+    function toggleReviewPanel() {
+        document.body.classList.toggle("review-open");
+        applyReviewPanel();
+    }
+    function moveListTop() {
+        return document.querySelector(".report-moves").getBoundingClientRect().top;
     }
     function showCurrentMove() {
         const row = document.querySelector(".report-move-current");
@@ -290,10 +305,8 @@
     function onPhoneReview() {
         return document.getElementById("review-toggle").offsetParent !== null;
     }
-    // The whole sidebar scrolls on a phone; on desktop only the part above
-    // the pinned comparison does.
     function reviewScroller() {
-        return document.getElementById(onPhoneReview() ? "review-sidebar" : "review-scroll");
+        return document.getElementById("review-scroll");
     }
     // Every re-render replaces the sidebar, so hold the move list where it was
     // even if what's above it changed height, and keep a newly picked move
@@ -302,8 +315,10 @@
         if (!document.getElementById("review-sidebar")) return null;
         return {
             scroll: reviewScroller().scrollTop,
-            listTop: document.querySelector(".move-list").getBoundingClientRect().top,
+            listTop: moveListTop(),
             row: currentRowIndex(),
+            summaryScroll: document.querySelector(".review-summary").scrollTop,
+            analysisScroll: document.querySelector(".move-analysis").scrollTop,
         };
     }
     function currentRowIndex() {
@@ -315,12 +330,13 @@
             if (onPhoneReview()) showCurrentMove();
             return;
         }
-        const scroller = reviewScroller();
-        scroller.scrollTop = place.scroll;
+        const samePosition = currentRowIndex() === place.row;
+        if (samePosition) document.querySelector(".move-analysis").scrollTop = place.analysisScroll;
+        document.querySelector(".review-summary").scrollTop = place.summaryScroll;
+        reviewScroller().scrollTop = place.scroll;
         if (!place.scroll) return;
-        const list = document.querySelector(".move-list");
-        scroller.scrollTop += list.getBoundingClientRect().top - place.listTop;
-        if (currentRowIndex() !== place.row && !onPhoneReview()) showCurrentMove();
+        reviewScroller().scrollTop += moveListTop() - place.listTop;
+        if (!samePosition && !onPhoneReview()) showCurrentMove();
     }
     // "Calculate" button in the move-analysis panel, for a position the
     // automatic worker didn't reach (see
